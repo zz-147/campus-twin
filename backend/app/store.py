@@ -31,7 +31,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Set
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set
 
 from app.collectors.base import CollectResult
 from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
@@ -151,6 +151,23 @@ CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metric_points(ts);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action, created_at DESC);
 """
+
+
+def _unique_entities(entities: Sequence[Any], id_attr: str, fallback_attr: str) -> List[Any]:
+    """按实体键去重，保留首次出现的条目。
+
+    NC 会把同一主机返回两条，也会给未验证的设备返回空 id；快照表以 id 为主键，
+    重复的键会让整轮入库连同告警一起回滚。id 为空时改用备用键，避免这些条目互相覆盖。
+    """
+    seen: Set[str] = set()
+    unique: List[Any] = []
+    for entity in entities:
+        key = getattr(entity, id_attr, None) or getattr(entity, fallback_attr, None)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(entity)
+    return unique
 
 
 class Store:
@@ -370,6 +387,10 @@ class Store:
         captured_at = result.collected_at
         with self._db() as conn:
             # 设备/主机用“快照覆盖”语义：当轮没出现的设备不再留在最新快照里。
+            # 两张表都以 id 为主键：数据源一旦返回重复条目，整轮入库会连同告警一起回滚，
+            # 所以写入前再按实体键去重一次（采集器已去重，这里是兜底）。
+            devices = _unique_entities(result.devices, "id", "management_ip")
+            hosts = _unique_entities(result.hosts, "id", "ip")
             conn.execute("DELETE FROM device_snapshots")
             conn.executemany(
                 "INSERT INTO device_snapshots(device_id, hostname, source, captured_at, data) "
@@ -382,7 +403,7 @@ class Store:
                         captured_at,
                         device.model_dump_json(),
                     )
-                    for device in result.devices
+                    for device in devices
                 ],
             )
             conn.execute("DELETE FROM host_snapshots")
@@ -390,7 +411,7 @@ class Store:
                 "INSERT INTO host_snapshots(host_id, source, captured_at, data) VALUES(?, ?, ?, ?)",
                 [
                     (host.id, host.source, captured_at, host.model_dump_json())
-                    for host in result.hosts
+                    for host in hosts
                 ],
             )
 

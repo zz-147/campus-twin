@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import httpx
 
@@ -381,6 +381,16 @@ class NetconDriver:
                 hosts.append(Host.from_netcon(raw, seen_at=now))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("跳过无法归一化的主机记录：%s", exc)
+        # NC 的 /host 会把同一主机返回两条（campus-v2 上实测 PC-TS1 重复）。快照表以
+        # host_id 为主键，重复会让整轮入库连同告警一起回滚，所以按 id 去重，保留首次出现的。
+        seen_host_ids: Set[str] = set()
+        unique_hosts: List[Host] = []
+        for host in hosts:
+            if host.id in seen_host_ids:
+                continue
+            seen_host_ids.add(host.id)
+            unique_hosts.append(host)
+        hosts = unique_hosts
         hosts_updated = "hosts" not in errors and fetched.get("hosts") is not None
         if hosts_updated:
             self.hosts_observed_at = now

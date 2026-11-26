@@ -36,6 +36,30 @@ def test_snapshot_roundtrip(tmp_path):
     assert stats["active_issue_rows"] == 0
 
 
+def test_snapshot_tolerates_duplicate_ids(tmp_path):
+    """NC 会把同一主机返回两条（campus-v2 上实测 PC-TS1 重复）。
+
+    修复前这里抛 IntegrityError: UNIQUE constraint failed，整轮入库连同告警一起回滚。
+    """
+    from tests.helpers import make_device, make_host, make_result
+
+    store = Store(str(tmp_path / "campus.db"))
+    store.init_db()
+    result = make_result(
+        devices=[make_device(device_id="d1"), make_device(device_id="d1")],
+        hosts=[
+            make_host(host_id="h1", hostname="PC-TS1", ip="192.168.60.10"),
+            make_host(host_id="h1", hostname="PC-TS1", ip="192.168.60.10"),
+            make_host(host_id="h2", hostname="PC-TS2", ip="192.168.60.11"),
+        ],
+    )
+    store.save_snapshot(result)
+
+    assert len(store.load_latest_devices()) == 1
+    hosts = store.load_latest_hosts()
+    assert sorted(host["id"] for host in hosts) == ["h1", "h2"]
+
+
 def test_topology_snapshot_only_appended_on_change(tmp_path):
     store = Store(str(tmp_path / "campus.db"))
     store.init_db()
