@@ -367,7 +367,9 @@ export class CampusScene {
     const centerX = (minX + maxX) / 2;
     const centerZ = (minZ + maxZ) / 2;
     const span = Math.max(maxX - minX, maxZ - minZ, 260);
-    const scale = Math.max(1, span / 320);
+    // 两侧面板（告警列表 / 设备详情）各占掉约四分之一屏宽，按 320 取景时四角的楼栋会被挡住，
+    // 所以取景范围收窄到 245，让镜头退远一些，整张布局落在两块面板之间。
+    const scale = Math.max(1, span / 245);
     this._campusCenter = { x: centerX, z: centerZ };
     this._defaultTarget = new THREE.Vector3(centerX + 44, 0, centerZ - 20 * scale);
     this._defaultCamera = new THREE.Vector3(
