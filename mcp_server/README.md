@@ -144,7 +144,7 @@ docs 资源只允许读取上述两个固定文件；任何其它 URI/路径穿�
 ## 测试
 
 ```powershell
-# 30 条 pytest（mock httpx，离线；不需要 mcp SDK，使用项目主 venv 3.9）
+# 30 条 pytest（mock httpx，离线；不需要 mcp SDK，使用 Python 3.14 的项目 venv）
 cd D:\zdsh\campus-twin\mcp_server
 & 'D:\zdsh\campus-twin\.venv\Scripts\python.exe' -m pytest tests -q
 # => 30 passed

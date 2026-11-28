@@ -8,7 +8,7 @@
 #       前端 API 地址是“浏览器侧地址”，容器内构建默认写 http://127.0.0.1:8000/8100
 #       （即宿主机端口映射）；如部署到远端，请在 compose 中覆盖 build args。
 # ---------------------------------------------------------------------------
-FROM node:20-alpine AS build
+FROM node:24-alpine AS build
 
 WORKDIR /app
 

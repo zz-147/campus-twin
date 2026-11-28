@@ -2,14 +2,14 @@
 
 把外部 **MCP（Model Context Protocol）Servers** 接入 campus-twin Agent 的轻量 HTTP 桥。
 
-- Agent（Python 3.9，**不装 mcp SDK**）→ HTTP → 本桥（Python **3.14** + `mcp 1.30.0`）
+- Agent（Python 3.14，**不装 mcp SDK**）→ HTTP → 本桥（Python **3.14** + `mcp 1.30.0`）
   → `mcp.ClientSession(stdio)` → Node MCP servers（filesystem / memory）。
 - 桥只监听 `127.0.0.1:8200`；filesystem 只读白名单（configs/docs），所有调用写
   `logs/mcp_bridge.log`；桥不可用/工具报错时 Agent 侧工具返回 `ok=false` 中文提示，不崩、不编造。
 
 ```mermaid
 flowchart LR
-    A["Agent :8100/8101\npy3.9（无 mcp SDK）"] -->|"HTTP JSON\n127.0.0.1:8200"| B["MCP Bridge\npy3.14 + mcp 1.30\nStarlette/uvicorn"]
+    A["Agent :8100/8101\npy3.14（无 mcp SDK）"] -->|"HTTP JSON\n127.0.0.1:8200"| B["MCP Bridge\npy3.14 + mcp 1.30\nStarlette/uvicorn"]
     B -->|"mcp ClientSession\nstdio"| C["filesystem MCP server\nnpx @modelcontextprotocol/server-filesystem\nconfigs/ + docs/（只读）"]
     B -->|"mcp ClientSession\nstdio"| D["memory MCP server\nnpx @modelcontextprotocol/server-memory\nmemory.json（本地知识图谱）"]
     B --> E["logs/mcp_bridge.log"]

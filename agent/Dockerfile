@@ -6,7 +6,7 @@
 #
 # 说明：本机未安装 Docker，本文件与 compose 仅做静态校验，未在本机 build/run 实测。
 # ---------------------------------------------------------------------------
-FROM python:3.9-slim
+FROM python:3.14-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

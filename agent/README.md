@@ -580,7 +580,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    A["Agent :8100/8101\nPython 3.9（无 mcp SDK）"] -->|"HTTP JSON\n127.0.0.1:8200"| B["MCP Bridge\nPython 3.14 + mcp 1.30\nStarlette/uvicorn"]
+    A["Agent :8100/8101\nPython 3.14（无 mcp SDK）"] -->|"HTTP JSON\n127.0.0.1:8200"| B["MCP Bridge\nPython 3.14 + mcp 1.30\nStarlette/uvicorn"]
     B -->|"mcp ClientSession\nstdio"| C["filesystem MCP server\nconfigs/ + docs/（只读）"]
     B -->|"mcp ClientSession\nstdio"| D["memory MCP server\n本地 knowledge graph"]
     B --> E["logs/mcp_bridge.log"]

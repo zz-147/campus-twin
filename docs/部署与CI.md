@@ -18,9 +18,9 @@
 
 | 组件 | 版本 / 说明 |
 |---|---|
-| Python venv | `D:\zdsh\campus-twin\.venv`（Python 3.9，backend/agent） |
+| Python venv | Python **3.14**（backend/agent；仓库里旧的 `.venv` 是 3.9 环境，已不再使用，需按 3.14 重建） |
 | MCP venv | `D:\zdsh\campus-twin\.venv-mcp314`（Python 3.14，mcp 1.30，mcp_server / mcp_bridge） |
-| Node / npm | Node 20+（frontend / feishu-bot；npm 可用 npmmirror） |
+| Node / npm | Node **24**（LTS；frontend / feishu-bot；npm 可用 npmmirror。Node 20 已于 2026-03-24 停止维护） |
 | Packet Tracer 9 | 打开 `pt\campus-final.pkt`，NC 开启 Real World Access（`127.0.0.1:58000`） |
 
 ### 1) 三个常驻服务
@@ -71,9 +71,9 @@ curl.exe http://127.0.0.1:8200/health
 | 文件 | 作用 |
 |---|---|
 | `docker-compose.yml`（根目录） | 4 服务编排：backend / agent / frontend / mcp_bridge + 命名 volume + healthcheck + depends_on |
-| `backend/Dockerfile` | `python:3.9-slim` → uvicorn `app.main:app` :8000 |
-| `agent/Dockerfile` | `python:3.9-slim` → uvicorn `app.api:app` :8100 |
-| `frontend/Dockerfile` | `node:20-alpine` 构建 → `nginx:1.27-alpine` 托管 :80（SPA fallback） |
+| `backend/Dockerfile` | `python:3.14-slim` → uvicorn `app.main:app` :8000 |
+| `agent/Dockerfile` | `python:3.14-slim` → uvicorn `app.api:app` :8100 |
+| `frontend/Dockerfile` | `node:24-alpine` 构建 → `nginx:1.27-alpine` 托管 :80（SPA fallback） |
 | `mcp_bridge/Dockerfile` | `python:3.14-slim` + Node/npm（npx）→ 容器内 0.0.0.0:8200 |
 | `.github/workflows/ci.yml` | 6 个离线 CI job |
 
@@ -212,18 +212,20 @@ COPY/EXPOSE/HEALTHCHECK/CMD）齐全。
 
 | job | Runner | Python/Node | 步骤 | 预计耗时 |
 |---|---|---|---|---|
-| `backend` | ubuntu-latest | Python 3.9 | `pip install -r backend/requirements.txt` → `pytest backend/tests` | ~2 min |
-| `agent` | ubuntu-latest | Python 3.9 | `pip install -r agent/requirements.txt` → `LLM_PROVIDER=mock` `pytest agent/tests` | ~5 min |
-| `mcp_server` | ubuntu-latest | Python 3.12 | `pip install -r mcp_server/requirements.txt pytest` → `pytest mcp_server/tests` | ~2 min |
-| `mcp_bridge` | ubuntu-latest | Python 3.13 | `pip install -r mcp_bridge/requirements.txt` → `unittest discover -s tests` | ~2 min |
-| `feishu-bot` | ubuntu-latest | Node 20 | `npm ci` → `npm run self-test` | ~1 min |
-| `frontend` | ubuntu-latest | Node 20 | `npm ci` → `npm run build`（不跑浏览器 smoke） | ~2 min |
+| `backend` | ubuntu-latest | Python 3.14 | `pip install -r backend/requirements.txt` → `pytest backend/tests` | ~2 min |
+| `agent` | ubuntu-latest | Python 3.14 | `pip install -r agent/requirements.txt` → `LLM_PROVIDER=mock` `pytest agent/tests` | ~5 min |
+| `mcp_server` | ubuntu-latest | Python 3.14 | `pip install -r mcp_server/requirements.txt pytest` → `pytest mcp_server/tests` | ~2 min |
+| `mcp_bridge` | ubuntu-latest | Python 3.14 | `pip install -r mcp_bridge/requirements.txt` → `unittest discover -s tests` | ~2 min |
+| `feishu-bot` | ubuntu-latest | Node 24 | `npm ci` → `npm run self-test` | ~1 min |
+| `frontend` | ubuntu-latest | Node 24 | `npm ci` → `npm run build`（不跑浏览器 smoke） | ~2 min |
 
 版本说明：
 
-- `mcp` 1.30 的 `Requires-Python` 是 **>=3.10**，所以 mcp_server / mcp_bridge 两个 job 用
-  3.12 / 3.13；本机 mcp_bridge venv 为 3.14，若 GitHub runner 已提供 3.14，可把
-  `python-version` 改为 `'3.14'`。
+- **2026-11-26 统一上调**：Python 全部 3.14、Node 全部 24，与本机开发环境（Python 3.14.5 /
+  Node 24）和各 Dockerfile 一致。已核对 `actions/python-versions` 清单有 stable 3.14.x 的
+  linux 构建；Node 24 是 LTS，Node 20 已停止维护，Vite 8 要求 `^20.19 || >=22.12`。
+  **上调后尚未在 GitHub 上实际运行过**，首次 push 后看 Actions 结果。
+- `mcp` 1.30 的 `Requires-Python` 是 **>=3.10**，所以 mcp_server / mcp_bridge 不能回到 3.9。
 - 每个 job 均设置 `timeout-minutes`，Python/Node job 使用 `cache: pip` / `cache: npm`。
 - 测试全部离线：backend 不连 NC（fixtures/mock）、agent 用 mock provider + fixture、
   mcp_server 用 MockTransport、mcp_bridge 不启动 npx servers。
@@ -239,7 +241,7 @@ cd D:\zdsh\campus-twin\agent
 $env:LLM_PROVIDER='mock'; $env:AGENT_DATA_SOURCE='fixture'
 D:\zdsh\campus-twin\.venv\Scripts\python.exe -m pytest tests -q
 
-# mcp_server（项目主 venv 3.9 也可跑离线单测）
+# mcp_server（项目主 venv 也可跑离线单测）
 cd D:\zdsh\campus-twin\mcp_server; D:\zdsh\campus-twin\.venv\Scripts\python.exe -m pytest tests -q
 
 # mcp_bridge
@@ -261,7 +263,7 @@ cd D:\zdsh\campus-twin\frontend; npm ci; npm run build
    由 compose 发布，filesystem 目录只读挂载。
 4. **数据不打包**：镜像不 COPY `backend/data`、`agent/data`、`mcp_bridge/data`、`.env`；
    容器数据在命名 volume 中，`down -v` 会删除容器数据（不影响本机目录）。
-5. **版本固定**：mcp 1.30（不升 2.x，FastMCP 改名）；Python 3.9（backend/agent）/ 3.14（bridge）。
+5. **版本固定**：mcp 1.30（不升 2.x，FastMCP 改名）；Python 3.14（全部组件）、Node 24。
 
 ---
 
@@ -305,7 +307,7 @@ D:\zdsh\campus-twin\.venv\Scripts\python.exe -c "import yaml; ..."
 | 容器内路径追踪失败 | 预期：PT NC 不在容器内；改用本机直跑 backend 或见 2.6 |
 | CI 徽章不显示 | 仓库需为 `zz-147/campus-twin` 且 workflow 至少跑过一次；路径大小写一致 |
 | CI agent job 失败于 LLM 网络 | 该 job 已强制 `LLM_PROVIDER=mock`；检查测试是否被环境变量污染 |
-| CI mcp job 安装失败 | mcp 1.30 要求 Python >=3.10；确认 job 的 python-version（3.12/3.13） |
+| CI mcp job 安装失败 | mcp 1.30 要求 Python >=3.10；确认 job 的 python-version（应为 3.14，不能是 3.9） |
 
 ---
 

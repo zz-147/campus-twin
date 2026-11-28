@@ -6,15 +6,18 @@ PT Network Controller 一键初始化 / 设备发现
 零依赖（仅标准库）。功能：
   1. 登录取 ticket
   2. 检查/创建 CLI 全局凭据（username/password/enablePassword）
-  3. 发起 CDP 发现（种子 IP 默认 192.168.10.1 = 核心交换机）
+  3. 发起 CDP 发现（种子 IP 默认 192.168.10.2 = 核心交换机 A 的真实地址）
   4. 轮询发现进度直到 Complete
   5. 打印最终设备清单 / 主机 / 拓扑 / 健康问题
 
 用法：
-  python tools/netcon_bootstrap.py                      # 自动探测端口，默认种子 192.168.10.1
+  python tools/netcon_bootstrap.py                      # 自动探测端口，默认种子 192.168.10.2
   python tools/netcon_bootstrap.py --port 58000
-  python tools/netcon_bootstrap.py --seed 192.168.10.1 --cdp-level 2
+  python tools/netcon_bootstrap.py --seed 192.168.10.2 --cdp-level 2
   python tools/netcon_bootstrap.py --no-discovery       # 只登录 + 准备凭据，不发现
+
+种子必须是某台设备的真实地址。不要用 HSRP 虚地址 192.168.10.1：NC 会为它建一条
+没有 id 的空设备记录，DELETE 删不掉，删巡检名单时还会按设备清单重建。
 """
 import argparse
 import json
@@ -28,7 +31,8 @@ import urllib.request
 PORT_SCAN_RANGE = range(58000, 58011)
 DEFAULT_USER = "admin"
 DEFAULT_PASSWORD = "cisco"
-DEFAULT_SEED = "192.168.10.1"
+# 核心交换机 A 的真实地址。不能是 HSRP 虚地址 192.168.10.1（见文件头说明）。
+DEFAULT_SEED = "192.168.10.2"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -199,7 +203,7 @@ def main():
     ap.add_argument("--port", type=int, default=0, help="NC 端口，0=自动探测")
     ap.add_argument("--user", default=DEFAULT_USER)
     ap.add_argument("--password", default=DEFAULT_PASSWORD)
-    ap.add_argument("--seed", default=DEFAULT_SEED, help="CDP 发现种子 IP（核心交换机管理 IP）")
+    ap.add_argument("--seed", default=DEFAULT_SEED, help="CDP 发现种子 IP，必须是设备的真实地址（不要用 HSRP 虚地址 192.168.10.1）")
     ap.add_argument("--cdp-level", type=int, default=2)
     ap.add_argument("--no-discovery", action="store_true")
     ap.add_argument("--timeout", type=int, default=180)

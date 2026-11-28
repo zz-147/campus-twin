@@ -9,8 +9,8 @@
 > 📦 **作品集仓库（截图 / PDF 作品集 / 面试手册）**：https://github.com/zz-147/campus-twin-portfolio
 
 [![CI](https://github.com/zz-147/campus-twin/actions/workflows/ci.yml/badge.svg)](https://github.com/zz-147/campus-twin/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/Python-3.9%20%7C%203.14-3776AB)
-![Node](https://img.shields.io/badge/Node-20-339933)
+![Python](https://img.shields.io/badge/Python-3.14-3776AB)
+![Node](https://img.shields.io/badge/Node-24-339933)
 
 ---
 
