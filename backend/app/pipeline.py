@@ -19,6 +19,13 @@
    检测引擎跳过对应规则，避免网络抖动导致“全部离线/全部恢复”的误报。
 7. **指标总是标注来源**：netcon 模式下的指标由 simulator 行为模型生成并带
    ``source="simulator"``；PT 真数据永远标 ``source="netcon"``。
+8. **告警防抖**（``ALERT_CONFIRM_ROUNDS``，默认 3）：同一故障连续 N 轮采集异常才生成
+   告警，NC 偶发的单轮超时 / Unreachable 不再变成一条告警加一封通知。
+9. **目标消失的告警自动失效**（``ORPHAN_CONFIRM_ROUNDS``，默认 12）：设备/主机/链路
+   连续 N 轮不在采集结果里，它的 active 告警按“目标已不存在”清除，不再永久挂着。
+10. **采集中断后恢复的宽限期**（``RECOVERY_GRACE_ROUNDS``，默认 12）：连续
+    ``RECOVERY_OUTAGE_ROUNDS`` 轮采集失败后恢复时，NC 常把还在引导的设备报成 Unreachable；
+    恢复后的宽限期内新出现的告警要连续更多轮才生成，避免每次重启 PT 都冒出一批假告警。
 """
 from __future__ import annotations
 
@@ -33,7 +40,12 @@ from app.collectors.base import CollectResult, Driver, MetricGenerator
 from app.collectors.netcon import NetconDriver
 from app.collectors.simulator import SimulatorDriver
 from app.config import Settings
-from app.detection.rules import DetectionEngine, DetectionOutcome
+from app.detection.rules import (
+    DetectionConfig,
+    DetectionEngine,
+    DetectionOutcome,
+    PendingCandidate,
+)
 from app.models import (
     Device,
     HealthIssue,
@@ -54,6 +66,8 @@ BroadcastFn = Callable[[Dict[str, Any]], Awaitable[None]]
 
 # 每 N 轮做一次指标/告警 TTL 清理
 PRUNE_EVERY_N_POLLS = 60
+# 拓扑快照只保留最近 N 行：内容不变时不新增，变化才追加，历史没有读取方
+TOPOLOGY_SNAPSHOT_KEEP = 24
 
 
 def iso_time(ts: Optional[float]) -> Optional[str]:
@@ -115,8 +129,18 @@ class CollectorPipeline:
         self.metrics_driver = metrics_driver
         self._broadcast_fn = broadcast
         # W3 检测引擎（规则实现见 app/detection/rules.py；可替换为其它引擎）
-        self.detector = DetectionEngine()
+        self.detector = DetectionEngine(
+            DetectionConfig(
+                confirm_rounds=settings.alert_confirm_rounds,
+                orphan_rounds=settings.orphan_confirm_rounds,
+            )
+        )
         self.detection_engine_name = getattr(self.detector, "name", "unknown")
+        # 防抖候选 / 目标消失轮次：引擎自身无状态，这两份计数由 pipeline 持有、引擎每轮就地更新
+        self._pending_confirm: Dict[str, PendingCandidate] = {}
+        self._orphan_rounds: Dict[str, int] = {}
+        # 采集中断后恢复的宽限轮数：>0 时本轮新出现的告警候选要连续更多轮才放行
+        self._grace_rounds_left = 0
 
         self._state: Optional[PipelineState] = None
         self._task: Optional[asyncio.Task] = None
@@ -140,6 +164,7 @@ class CollectorPipeline:
     async def start(self) -> None:
         """建库、探测数据源、先做一轮采集（应用就绪即有数据），再启动周期任务。"""
         self.store.init_db()
+        self._prune_topology_snapshots()
         logger.info(
             "采集流水线启动：driver=%s  metrics=%s  poll_interval=%.1fs  db=%s",
             self.driver.name,
@@ -250,14 +275,26 @@ class CollectorPipeline:
                 await self._safe_broadcast({"type": "status", "data": self.status()})
             return
 
-        if self._consecutive_failures:
-            logger.info("采集已恢复（此前连续失败 %d 轮）", self._consecutive_failures)
+        outage_rounds = self._consecutive_failures
+        if outage_rounds:
+            logger.info("采集已恢复（此前连续失败 %d 轮）", outage_rounds)
+            grace = self.settings.recovery_grace_rounds
+            if grace > 0 and outage_rounds >= self.settings.recovery_outage_rounds:
+                # NC 重启后要逐台重新发现设备，头一两分钟会把还在引导的设备报成 Unreachable
+                # （2026-11-26 PT 重启后实测：3 条“设备不可达”+1 条“主机离线”，一分钟后自愈）。
+                # 宽限期内新出现的告警要连续 grace 轮异常才生成，真实故障照常告警，只是晚一点。
+                self._grace_rounds_left = grace
+                logger.info(
+                    "采集中断后恢复：随后 %d 轮内新出现的告警需连续 %d 轮确认", grace, grace
+                )
         self._consecutive_failures = 0
         self._last_failure_log_at = 0.0
 
         now = result.collected_at or time.time()
         baseline = self._state is None
         outcome = self._detect(result, baseline=baseline)
+        if self._grace_rounds_left > 0:
+            self._grace_rounds_left -= 1
 
         # W3 时间基准：把“NC issue 仍在但数据源已恢复”的 issue 标记出来，
         # snapshot/API 可见 stale_source=true（前端可置灰并提示 NC 记录滞后）。
@@ -298,6 +335,7 @@ class CollectorPipeline:
                         removed_alerts,
                         self.settings.alert_retention_days,
                     )
+                self._prune_topology_snapshots()
         except Exception:  # noqa: BLE001 - 持久化失败不应打断实时链路
             logger.exception("持久化失败（实时数据仍可用）")
 
@@ -361,16 +399,34 @@ class CollectorPipeline:
         try:
             active_alerts = self.store.load_active_alerts()
             suppressed_keys = self.store.load_stale_source_keys()
+            confirm_rounds = self.settings.alert_confirm_rounds
+            if self._grace_rounds_left > 0:
+                confirm_rounds = max(confirm_rounds, self.settings.recovery_grace_rounds)
             return self.detector.evaluate(
                 self._state,
                 result,
                 active_alerts=active_alerts,
                 baseline=baseline,
                 suppressed_keys=suppressed_keys,
+                pending=self._pending_confirm,
+                absent=self._orphan_rounds,
+                confirm_rounds=confirm_rounds,
             )
         except Exception:  # noqa: BLE001 - 检测失败不能影响采集主链路
             logger.exception("检测引擎异常，本轮跳过告警（采集快照仍更新）")
             return DetectionOutcome(baseline=baseline)
+
+    def _prune_topology_snapshots(self) -> None:
+        """拓扑快照只保留最近 ``TOPOLOGY_SNAPSHOT_KEEP`` 行（启动时和定期清理各做一次）。"""
+        try:
+            removed = self.store.prune_topology_snapshots(TOPOLOGY_SNAPSHOT_KEEP)
+        except Exception:  # noqa: BLE001 - 清理失败不影响采集主链路
+            logger.exception("清理拓扑快照失败")
+            return
+        if removed:
+            logger.info(
+                "清理冗余拓扑快照 %d 条（保留最近 %d 行）", removed, TOPOLOGY_SNAPSHOT_KEEP
+            )
 
     def _persist_detection(self, outcome: DetectionOutcome) -> List[Dict[str, Any]]:
         """持久化新告警与恢复事件（active 去重由引擎+store 保证）。
@@ -391,6 +447,9 @@ class CollectorPipeline:
             if updated is None:
                 # 例如历史库里没有这条 active（服务重启前已清理），只记录不报错
                 logger.debug("恢复事件找不到 active 告警：%s", event.dedup_key)
+            elif event.target_gone:
+                # 目标已从拓扑移除：只是把挂着的告警收掉，不算“恢复”，不发恢复卡片
+                logger.debug("告警已失效（目标不存在），已清除：%s", event.dedup_key)
             else:
                 # DB row 的 title 是故障标题（如“主机离线：PC-JX1”）；恢复通知要用
                 # 恢复事件标题（如“主机恢复：PC-JX1”），这里附加供 NotifyService 使用。
@@ -615,6 +674,11 @@ class CollectorPipeline:
             "engine": self.detection_engine_name,
             "rules": [item.get("rule_id") for item in catalog],
             "alert_states": alert_states,
+            # 防抖：连续 confirm_rounds 轮异常才告警；pending_confirm 是还在累计的候选数
+            "confirm_rounds": self.detector.config.confirm_rounds,
+            "pending_confirm": len(self._pending_confirm),
+            # 采集中断后恢复的宽限剩余轮数：>0 表示本轮新告警要连续 recovery_grace_rounds 轮才生成
+            "recovery_grace_rounds_left": self._grace_rounds_left,
             "last_cleared_summary": (
                 self._last_cleared_summary["summary"]
                 if self._last_cleared_summary

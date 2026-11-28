@@ -138,7 +138,8 @@ def test_simulator_mode_endpoints(tmp_path):
 
 def test_web_socket_receives_alert_broadcast(tmp_path):
     """注入故障后再跑一轮采集：WebSocket 客户端应收到 alert 帧。"""
-    app = create_app(make_settings(tmp_path))
+    # 这里考察的是广播，不是防抖：关掉“连续 N 轮确认”（默认 3 轮），一轮故障即告警
+    app = create_app(make_settings(tmp_path, alert_confirm_rounds=1))
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as websocket:
             first = websocket.receive_json()  # 首帧快照
@@ -225,7 +226,8 @@ def test_netcon_unavailable_degrades_gracefully(tmp_path):
 
 def test_alert_lifecycle_state_and_cleanup(tmp_path):
     """注入故障→修复：告警 active → cleared，恢复不新增噪声行。"""
-    app = create_app(make_settings(tmp_path))
+    # 考察告警生命周期，不是防抖：关掉“连续 N 轮确认”
+    app = create_app(make_settings(tmp_path, alert_confirm_rounds=1))
     with TestClient(app) as client:
         pipeline = app.state.pipeline
         loop = pipeline._task.get_loop()  # noqa: SLF001

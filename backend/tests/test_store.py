@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from app.collectors.simulator import SimulatorDriver
-from app.models import Alert, MetricPoint
+from app.models import Alert, Link, MetricPoint
 from app.store import Store
 
 
@@ -65,10 +65,76 @@ def test_topology_snapshot_only_appended_on_change(tmp_path):
     store.init_db()
     result = run_async(SimulatorDriver().collect())
     store.save_snapshot(result)
-    store.save_snapshot(result)  # 拓扑不变：不新增行
+    # 真实驱动每轮都会刷新 captured_at：拓扑内容没变就不该新增行
+    # （2026-11-26 之前 captured_at 参与哈希，这个判断每轮都失效，表每 5 秒涨一行）
+    result.topology.captured_at += 5.0
+    store.save_snapshot(result)
+    result.topology.captured_at += 5.0
+    store.save_snapshot(result)
     with store._db() as conn:  # noqa: SLF001 - 测试内部表结构
         count = conn.execute("SELECT COUNT(*) FROM topology_snapshots").fetchone()[0]
+        latest = conn.execute(
+            "SELECT captured_at FROM topology_snapshots ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
     assert count == 1
+    assert latest == result.collected_at  # 内容不变：不新增行，只刷新这一行的时间戳
+
+    # 拓扑真的变了（多一条链路）才追加
+    result.topology.links.append(
+        Link(
+            id="new-link",
+            source="sim-core",
+            target="sim-new",
+            link_status="up",
+            data_source="simulator",
+        )
+    )
+    store.save_snapshot(result)
+    with store._db() as conn:  # noqa: SLF001
+        assert conn.execute("SELECT COUNT(*) FROM topology_snapshots").fetchone()[0] == 2
+
+
+def test_prune_topology_snapshots_keeps_latest_rows(tmp_path):
+    from app.collectors.base import CollectResult
+    from app.models import Topology, TopologyNode
+
+    store = Store(str(tmp_path / "campus.db"))
+    store.init_db()
+    for index in range(5):
+        store.save_snapshot(
+            CollectResult(
+                devices=[],
+                topology=Topology(
+                    nodes=[TopologyNode(id="d1", source="simulator")],
+                    links=[
+                        Link(
+                            id="l-{}".format(index),
+                            source="d1",
+                            target="d2",
+                            link_status="up",
+                            data_source="simulator",
+                        )
+                    ],
+                    source="simulator",
+                ),
+                issues=[],
+                source="simulator",
+                ok=True,
+                errors={},
+                collected_at=100.0 + index,
+            )
+        )
+    with store._db() as conn:  # noqa: SLF001 - 测试内部表结构
+        before = conn.execute("SELECT COUNT(*) FROM topology_snapshots").fetchone()[0]
+    assert before == 5
+
+    assert store.prune_topology_snapshots(keep=3) == 2
+    with store._db() as conn:  # noqa: SLF001
+        kept = [row["captured_at"] for row in conn.execute(
+            "SELECT captured_at FROM topology_snapshots ORDER BY id"
+        ).fetchall()]
+    assert kept == [102.0, 103.0, 104.0]  # 留下的是最近的 3 行
+    assert store.prune_topology_snapshots(keep=3) == 0  # 再清理一次无变化
 
 
 def test_health_issue_goes_inactive_when_gone(tmp_path):

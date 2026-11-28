@@ -99,6 +99,19 @@ class Settings:
     # 仍处于 active 的告警不因时间长被删除（它代表持续中的故障）。
     alert_retention_days: float = 7.0
 
+    # ---- 告警生命周期 ----
+    # 防抖：同一故障连续 N 轮采集异常才生成告警（1 = 关闭）。NC 会偶发单轮超时 /
+    # Unreachable，不该每次都变成一条告警加一封通知；N=3 时真实故障约晚 10 秒告警。
+    alert_confirm_rounds: int = 3
+    # 目标实体（设备/主机/链路）连续 N 轮不在采集结果里，它的 active 告警判定失效并清除；
+    # 默认 12 轮 = 1 分钟。0 = 关闭（在 NC 里删掉设备后，旧告警会永远挂着）。
+    orphan_confirm_rounds: int = 12
+    # 采集中断（连续 RECOVERY_OUTAGE_ROUNDS 轮失败）后恢复时，NC 往往还在逐台重新发现设备，
+    # 会把还在引导的设备报成 Unreachable。恢复后的前 RECOVERY_GRACE_ROUNDS 轮里，新告警要
+    # 连续这么多轮异常才生成：真实故障照常告警，只是晚约 1 分钟。0 = 关闭。
+    recovery_grace_rounds: int = 12
+    recovery_outage_rounds: int = 6
+
     # ---- W10 路径追踪 ----
     path_trace_cache_seconds: float = 120.0  # 同 source/dest 缓存 2 分钟
     path_trace_timeout: float = 30.0  # NC flow-analysis 轮询总超时
@@ -154,6 +167,18 @@ class Settings:
             ),
             alert_retention_days=_env_float(
                 "ALERT_RETENTION_DAYS", cls.alert_retention_days
+            ),
+            alert_confirm_rounds=int(
+                _env_float("ALERT_CONFIRM_ROUNDS", cls.alert_confirm_rounds)
+            ),
+            orphan_confirm_rounds=int(
+                _env_float("ORPHAN_CONFIRM_ROUNDS", cls.orphan_confirm_rounds)
+            ),
+            recovery_grace_rounds=int(
+                _env_float("RECOVERY_GRACE_ROUNDS", cls.recovery_grace_rounds)
+            ),
+            recovery_outage_rounds=int(
+                _env_float("RECOVERY_OUTAGE_ROUNDS", cls.recovery_outage_rounds)
             ),
             path_trace_cache_seconds=_env_float(
                 "PATH_TRACE_CACHE_SECONDS", cls.path_trace_cache_seconds

@@ -68,6 +68,14 @@ class NetconUnavailable(NetconError):
     """整个数据源不可用（连不上 / 认证失败 / 退避中）。"""
 
 
+class NetconTransportError(NetconUnavailable):
+    """单个端点的传输错误（超时 / 连接失败）。
+
+    仍是 ``NetconUnavailable`` 的一种，调用方的 ``except NetconUnavailable`` 照常生效；
+    单独成类是为了让 ``collect()`` 区分“这个端点没响应”和“退避中/认证失败”。
+    """
+
+
 class NetconEndpointError(NetconError):
     """单个端点的错误（4xx/5xx/非法 JSON），不影响其它端点。"""
 
@@ -110,6 +118,8 @@ class NetconDriver:
         self._ticket_at: float = 0.0
         self._idle_timeout: float = 900.0
         self._session_timeout: float = 3600.0
+        # 5 个端点并发请求时，ticket 失效只让一个协程去登录，其余等它完成后复用
+        self._login_lock = asyncio.Lock()
 
         # 失败退避状态
         self._failures: int = 0
@@ -191,7 +201,19 @@ class NetconDriver:
         # 处于退避窗口内：直接跳过本轮，不产生新的网络请求。
         if self._failures and time.time() < self._next_attempt_at:
             return False
-        return await self._login()
+        return await self._relogin()
+
+    async def _relogin(self) -> bool:
+        """登录只让一个协程去做，其余协程等它完成后直接复用新票。
+
+        等锁期间如果它登录失败并进入了退避，后面的协程直接返回，不再各试一遍。
+        """
+        async with self._login_lock:
+            if self._ticket and self._ticket_valid():
+                return True
+            if self._failures and time.time() < self._next_attempt_at:
+                return False
+            return await self._login()
 
     # ------------------------------------------------------------------ #
     # 失败/恢复状态机
@@ -252,7 +274,9 @@ class NetconDriver:
         """发一个带认证的请求，返回解析后的 JSON dict。
 
         异常约定：
-        - :class:`NetconUnavailable`：数据源整体不可用（连接/超时/认证失败）
+        - :class:`NetconTransportError`：这个端点的传输错误（超时/连接失败），
+          是 ``NetconUnavailable`` 的子类，但不触发驱动级退避
+        - :class:`NetconUnavailable`：数据源整体不可用（认证失败/退避中）
         - :class:`NetconEndpointError`：单端点错误（4xx/5xx/非 JSON）
         """
         if self._failures and time.time() < self._next_attempt_at:
@@ -265,6 +289,7 @@ class NetconDriver:
             raise NetconUnavailable(self._last_error or "NC 不可用（ticket 获取失败）")
 
         headers = {"x-auth-token": self._ticket or ""}
+        used_ticket = self._ticket
         headers.update(self.NO_CACHE_HEADERS)
         try:
             response = await self._client.request(
@@ -275,13 +300,21 @@ class NetconDriver:
                 headers=headers,
             )
         except httpx.HTTPError as exc:
-            self._record_failure("请求 NC 端点 /{} 失败：{}".format(path, exc))
-            raise NetconUnavailable("请求 /{} 失败：{}".format(path, exc)) from exc
+            # 单个端点超时/连接失败只算这个端点失败，不在这里触发驱动级退避：
+            # 退避会让 5 个端点一起停采（2026-11-26 实测：一次超时换来 15–120 秒全停，
+            # 大屏随之 stale 好几分钟）。只有本轮所有端点都因传输错误失败时，
+            # collect() 才记一次失败进入退避。
+            raise NetconTransportError(
+                "请求 /{} 失败：{}".format(path, exc)
+            ) from exc
 
         if response.status_code in (401, 403) and retry_auth:
             logger.info("NC ticket 失效（HTTP %d），重新认证后重试 /%s", response.status_code, path)
-            self._ticket = None
-            if await self._login():
+            # 只丢弃这次被拒的那张票：并发请求里可能已经有人重登拿到了新票，
+            # 无条件清空会让后面的请求再登一遍（PT 重启后实测 5 个端点各登一次）。
+            if self._ticket == used_ticket:
+                self._ticket = None
+            if await self._relogin():
                 return await self._request(
                     method,
                     path,
@@ -336,27 +369,50 @@ class NetconDriver:
         # 而不是内嵌 HTTP 服务/中间层缓存的旧响应（W3-A host 新鲜度修复）。
         cache_bust = {"_ts": str(int(now * 1000))}
 
-        async def fetch(key: str, path: str) -> Tuple[str, Optional[dict], Optional[str], bool]:
-            """返回 (key, doc, error, unavailable)。"""
+        async def fetch(
+            key: str, path: str
+        ) -> Tuple[str, Optional[dict], Optional[str], bool, bool]:
+            """返回 (key, doc, error, unavailable, transport)。
+
+            ``transport`` = 这次不可用是该端点自己的传输错误（超时/连接失败），
+            而不是退避中或认证失败。
+            """
             try:
                 doc = await self._request("GET", path, params=dict(cache_bust))
-                return key, doc, None, False
+                return key, doc, None, False, False
             except NetconEndpointError as exc:
                 # 单端点失败（如 PT 不支持某端点/暂时 500）：记录后继续其它端点。
                 self.endpoint_errors[key] = str(exc)
                 logger.warning("NC 端点 %s 采集失败：%s", path, exc)
-                return key, None, str(exc), False
+                return key, None, str(exc), False, False
+            except NetconTransportError as exc:
+                return key, None, str(exc), True, True
             except NetconUnavailable as exc:
-                return key, None, str(exc), True
+                return key, None, str(exc), True, False
 
         results = await asyncio.gather(*(fetch(key, path) for key, path in endpoints))
-        fetched = {key: doc for key, doc, _error, _unavailable in results}
-        errors = {key: error for key, _doc, error, _unavailable in results if error}
-        unavailable_count = sum(1 for _key, _doc, _error, unavailable in results if unavailable)
+        fetched = {key: doc for key, doc, _error, _unavailable, _transport in results}
+        errors = {
+            key: error
+            for key, _doc, error, _unavailable, _transport in results
+            if error
+        }
+        unavailable_count = sum(
+            1 for _key, _doc, _error, unavailable, _transport in results if unavailable
+        )
+        transport_errors = [
+            error
+            for _key, _doc, error, unavailable, transport in results
+            if unavailable and transport and error
+        ]
 
         if unavailable_count == len(results):
             # 全部端点不可用：数据源离线，返回空结果让上层优雅降级。
             self.nc_reachable = False
+            if transport_errors and not self._failures:
+                # ticket 有效但所有端点都超时/连接失败 = NC 整体无响应：记一次失败进入退避。
+                # 登录失败已在 _login() 里记过，这里不重复计。
+                self._record_failure("NC 全部端点请求失败：{}".format(transport_errors[0]))
             message = self._last_error or "NC 全部端点不可用"
             return CollectResult.unavailable("netcon", message)
 
@@ -589,4 +645,6 @@ class NetconDriver:
             "hosts_observed_at": self.hosts_observed_at,
             "host_fetch_count": self.host_fetch_count,
             "hosts_last_count": self.hosts_last_count,
+            # 本轮各端点的失败原因（key: devices/topology/hosts/issues/network_health）
+            "endpoint_errors": dict(self.endpoint_errors),
         }

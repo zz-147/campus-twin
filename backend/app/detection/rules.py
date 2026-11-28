@@ -30,7 +30,11 @@
 降噪语义：
 - 引擎只输出“新的 active 告警”与“本轮恢复事件”；同一 ``dedup_key`` 的 active 告警
   由 pipeline/store 保证只保留一条（重复出现不再入库/推送）；
-- 恢复事件不逐条生成 info 告警行，而由 pipeline 聚合成一条 ``alerts_cleared`` 摘要。
+- 恢复事件不逐条生成 info 告警行，而由 pipeline 聚合成一条 ``alerts_cleared`` 摘要；
+- 防抖：``confirm_rounds > 1`` 且 pipeline 传入 ``pending`` 时，候选告警要连续 N 轮异常
+  才放行（NC 偶发的单轮抖动不产生告警）；计数由 pipeline 持有，引擎自身无状态；
+- 目标消失的 active 告警（在 NC 里删了设备、在 PT 里换了拓扑）在 ``orphan_rounds`` 轮后
+  按“目标已不存在”清除（``ClearedEvent.target_gone=True``），不再永久挂着。
 
 时间基准：
 - 所有输出告警的 ``observed_at`` 使用宿主机采集时间 ``current.collected_at``；
@@ -143,6 +147,24 @@ class DetectionConfig:
     max_alerts_per_poll: int = 200
     # 单条 issue detail 最大长度（防止 NC 描述过长写爆告警列表）
     max_detail_length: int = 500
+    # 防抖：同一 dedup_key 连续 N 轮异常才生成告警（1 = 关闭）。计数由 pipeline
+    # 持有并经 ``evaluate(pending=...)`` 传入，引擎自身不保存跨轮状态。
+    confirm_rounds: int = 1
+    # 目标实体从采集结果中连续 N 轮消失后，它的 active 告警判定失效并清除（0 = 关闭）。
+    orphan_rounds: int = 0
+
+
+@dataclass
+class PendingCandidate:
+    """防抖中的告警候选：已连续异常的轮次 + 最近一次由规则产生的告警对象。
+
+    ``required`` 是这条候选的确认门槛，按它**出现时**的轮数定：采集中断后恢复的宽限期里
+    出现的候选，不会因为宽限期结束而提前放行。
+    """
+
+    rounds: int
+    alert: Alert
+    required: int = 1
 
 
 @dataclass
@@ -161,6 +183,8 @@ class ClearedEvent:
     source_ts: Optional[str] = None
     # True = NC 记录滞后，实际数据源已恢复
     stale_source: bool = False
+    # True = 目标实体已从采集结果中消失，告警按“失效”清除（不是恢复）
+    target_gone: bool = False
 
     def summary_item(self) -> Dict[str, Any]:
         return {
@@ -173,6 +197,7 @@ class ClearedEvent:
             "observed_at": self.observed_at,
             "source_ts": self.source_ts,
             "stale_source": self.stale_source,
+            "target_gone": self.target_gone,
         }
 
 
@@ -234,6 +259,9 @@ class DetectionEngine:
         active_alerts: Iterable[Alert] = (),
         baseline: bool = False,
         suppressed_keys: Iterable[str] = (),
+        pending: Optional[Dict[str, PendingCandidate]] = None,
+        absent: Optional[Dict[str, int]] = None,
+        confirm_rounds: Optional[int] = None,
     ) -> DetectionOutcome:
         """对一轮采集结果执行全部规则。
 
@@ -242,7 +270,13 @@ class DetectionEngine:
         - ``active_alerts``：当前仍在 active 的告警（来自 store，用于去重与恢复判定）；
         - ``baseline``：是否首轮基线（仅作为标记，是否广播由 pipeline 决定）；
         - ``suppressed_keys``：已按 stale_source 恢复、但 NC 记录仍在的 dedup_key，
-          用于抑制 NC issue 持续存在导致的反复告警。
+          用于抑制 NC issue 持续存在导致的反复告警；
+        - ``pending``：防抖计数（dedup_key -> 候选），由 pipeline 持有、引擎就地更新；
+          传入且确认轮数 > 1 时才防抖；
+        - ``absent``：目标消失轮次计数（dedup_key -> 轮数），同样由 pipeline 持有；
+          传入且 ``orphan_rounds > 0`` 时才清除失效告警；
+        - ``confirm_rounds``：本轮的确认轮数（pipeline 在采集中断后恢复的宽限期内会调大），
+          不传则用 ``config.confirm_rounds``。
         """
         observed_at = float(current.collected_at or time.time())
         active = self._index_active(active_alerts)
@@ -257,6 +291,11 @@ class DetectionEngine:
         self._rule_health_issues(
             outcome, current, active, emitted, observed_at, suppressed
         )
+        limit = confirm_rounds if confirm_rounds else self.config.confirm_rounds
+        if pending is not None and limit > 1:
+            self._apply_confirm_rounds(outcome, current, pending, observed_at, baseline, limit)
+        if absent is not None and self.config.orphan_rounds > 0:
+            self._rule_orphans(outcome, current, active, observed_at, absent)
 
         if len(outcome.alerts) > self.config.max_alerts_per_poll:
             logger.warning(
@@ -267,9 +306,10 @@ class DetectionEngine:
             outcome.alerts = outcome.alerts[: self.config.max_alerts_per_poll]
         if outcome.cleared:
             logger.info(
-                "检测到 %d 条告警恢复（其中 %d 条 stale_source）",
+                "检测到 %d 条告警恢复（其中 %d 条 stale_source、%d 条目标已不存在按失效清除）",
                 len(outcome.cleared),
                 sum(1 for event in outcome.cleared if event.stale_source),
+                sum(1 for event in outcome.cleared if event.target_gone),
             )
         return outcome
 
@@ -731,6 +771,160 @@ class DetectionEngine:
                     stale_source=True,
                 )
             )
+
+    # ------------------------------------------------------------------ #
+    # 告警防抖 / 失效告警清除
+    # ------------------------------------------------------------------ #
+    def _apply_confirm_rounds(
+        self,
+        outcome: DetectionOutcome,
+        current: CollectResult,
+        pending: Dict[str, PendingCandidate],
+        observed_at: float,
+        baseline: bool,
+        limit: int,
+    ) -> None:
+        """候选告警连续 ``limit`` 轮异常才放行（NC 偶发的单轮抖动不产生告警）。
+
+        - 基线轮不防抖，沿用“首轮静默记录”的约定；
+        - info 事件与恢复事件不防抖；
+        - 门槛按候选**出现时**的 ``limit`` 定并记在候选上，之后 ``limit`` 变小也不提前放行
+          （采集中断后恢复的宽限期结束时，宽限期里出现的候选不会立刻变成告警）；
+        - 候选在本轮已不再异常 → 计数清零；对应端点失败、无法判断 → 计数保留；
+        - “设备/链路从拓扑消失”是差分规则，只在变化的那一轮产生候选，之后各轮按
+          “目标仍不存在”继续累计，凑满轮数时把最近产生的那个告警对象放行。
+        """
+        if baseline:
+            pending.clear()
+            return
+
+        kept: List[Alert] = []
+        produced: Set[str] = set()
+        for alert in outcome.alerts:
+            key = alert.dedup_key
+            if alert.state != "active" or not key:
+                kept.append(alert)
+                continue
+            candidate = pending.get(key)
+            if candidate is None:
+                candidate = PendingCandidate(rounds=0, alert=alert, required=limit)
+            candidate.rounds += 1
+            candidate.alert = alert
+            produced.add(key)
+            if candidate.rounds >= candidate.required:
+                pending.pop(key, None)
+                kept.append(alert)
+            else:
+                pending[key] = candidate
+
+        for key, candidate in list(pending.items()):
+            if key in produced:
+                continue
+            persists = self._candidate_persists(key, current)
+            if persists is None:
+                continue
+            if not persists:
+                del pending[key]
+                continue
+            if candidate.rounds + 1 >= candidate.required:
+                del pending[key]
+                # 放行时间取确认轮的观测时间，而不是候选首次出现的时间
+                candidate.alert.created_at = observed_at
+                candidate.alert.observed_at = observed_at
+                kept.append(candidate.alert)
+            else:
+                candidate.rounds += 1
+        outcome.alerts = kept
+
+    def _candidate_persists(self, key: str, current: CollectResult) -> Optional[bool]:
+        """本轮没有重新产生的候选，其异常是否仍然成立；None = 本轮无法判断。
+
+        状态类规则（host_down / device_unreachable / health_issue）只要异常还在就会
+        每轮重新产生候选，所以走到这里的一律算消失；只有差分规则（设备/链路从拓扑
+        消失）按目标是否仍不存在判断。对应端点失败的轮次两种都不判，计数保留。
+        """
+        rule, _, _target = key.partition(":")
+        if self._endpoint_failed(rule, current):
+            return None
+        if rule in ("device_offline", "link_down"):
+            return self._target_absent(key, current)
+        return False
+
+    def _rule_orphans(
+        self,
+        outcome: DetectionOutcome,
+        current: CollectResult,
+        active: Dict[str, Alert],
+        observed_at: float,
+        absent: Dict[str, int],
+    ) -> None:
+        """目标实体已从采集结果消失的 active 告警：连续 ``orphan_rounds`` 轮后判定失效。
+
+        在 NC 里删设备、在 PT 里换拓扑之后，旧告警等不到“目标恢复”，会永远挂在
+        active 里（接口又不允许删 active）。这里按“对应端点正常 + 目标连续 N 轮不在
+        采集结果里”清除；端点失败的轮次不计，目标重新出现则清零。
+        """
+        limit = self.config.orphan_rounds
+        for key, incident in active.items():
+            missing = self._target_absent(key, current)
+            if missing is None:
+                continue
+            if not missing:
+                absent.pop(key, None)
+                continue
+            rounds = absent.get(key, 0) + 1
+            if rounds < limit:
+                absent[key] = rounds
+                continue
+            absent.pop(key, None)
+            title = incident.title or key
+            label = title.split("：", 1)[1] if "：" in title else title
+            outcome.cleared.append(
+                ClearedEvent(
+                    dedup_key=key,
+                    alert_type=incident.alert_type,
+                    title="告警已失效（目标已不存在）：{}".format(label),
+                    detail=(
+                        "目标实体连续 {} 轮未出现在采集结果中（对应端点正常），"
+                        "判定为已从拓扑移除".format(limit)
+                    ),
+                    observed_at=observed_at,
+                    device_id=incident.device_id,
+                    link_id=incident.link_id,
+                    target_gone=True,
+                )
+            )
+
+    @staticmethod
+    def _endpoint_failed(rule: str, current: CollectResult) -> bool:
+        """规则依赖的端点本轮是否失败（与各规则的跳过条件一致）。"""
+        errors = current.errors or {}
+        if rule in ("device_unreachable", "device_offline"):
+            return "devices" in errors and not current.devices
+        if rule == "host_down":
+            return "hosts" in errors and not current.hosts
+        if rule == "link_down":
+            return "topology" in errors and not current.topology.links
+        if rule == "health_issue":
+            return "issues" in errors and not current.issues
+        return False
+
+    def _target_absent(self, key: str, current: CollectResult) -> Optional[bool]:
+        """dedup_key 指向的 host/device/link 是否不在本轮采集结果里。
+
+        返回 None 表示对应端点本轮失败、无法判断，或者不是这三类告警
+        （health_issue 有自己的恢复判定，不在这里处理）。
+        """
+        rule, _, target = key.partition(":")
+        if self._endpoint_failed(rule, current):
+            return None
+        if rule in ("device_unreachable", "device_offline"):
+            return all(device.id != target for device in current.devices)
+        if rule == "host_down":
+            return all(host.id != target for host in current.hosts)
+        if rule == "link_down":
+            return all(link.id != target for link in current.topology.links)
+        return None
 
     # ------------------------------------------------------------------ #
     # 辅助

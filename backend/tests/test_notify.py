@@ -315,7 +315,10 @@ class TestNotifyApi:
 class TestPipelineNotifyIntegration:
     def test_new_active_alert_enqueued_only_after_baseline(self, tmp_path):
         with receiver() as server:
-            settings = make_settings(server.url, tmp_path, driver="netcon")
+            # 考察通知时机，不是防抖：关掉“连续 N 轮确认”
+            settings = make_settings(
+                server.url, tmp_path, driver="netcon", alert_confirm_rounds=1
+            )
             store = Store(settings.db_path)
             store.init_db()
             healthy = make_result(

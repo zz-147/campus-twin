@@ -472,6 +472,148 @@ class TestNetconDriverHttp:
         assert status["failures"] == 1
         assert status["next_retry_at"] is not None
 
+    def test_single_endpoint_timeout_does_not_backoff(self):
+        """一个端点超时只算它自己失败：其余端点照常，下一轮也不进入退避。
+
+        2026-11-26 实测：/network-device 或 /network-health 一次超时曾触发 15–120 秒的
+        驱动级退避，期间 5 个端点全停，大屏 stale 好几分钟。
+        """
+        calls = {"ticket": 0, "health": 0, "device": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/ticket"):
+                calls["ticket"] += 1
+                return _ticket_response()
+            if request.url.path.endswith("/network-health"):
+                calls["health"] += 1
+                raise httpx.ReadTimeout("timed out", request=request)
+            if request.url.path.endswith("/network-device"):
+                calls["device"] += 1
+            response = _endpoint_response(request.url.path)
+            if response is not None:
+                return response
+            return httpx.Response(200, json=load_fixture("netcon_empty_response.json"))
+
+        async def scenario():
+            driver = NetconDriver(
+                make_settings(nc_retry_interval=60.0), transport=httpx.MockTransport(handler)
+            )
+            try:
+                first = await driver.collect()
+                second = await driver.collect()
+                return first, second, driver.status()
+            finally:
+                await driver.close()
+
+        first, second, status = run_async(scenario())
+        for result in (first, second):
+            assert result.ok is True
+            assert "network_health" in result.errors
+            assert len(result.devices) == 3
+            assert len(result.hosts) == 2
+        assert calls == {"ticket": 1, "health": 2, "device": 2}  # 第二轮照常请求，没有退避
+        assert status["failures"] == 0
+        assert status["next_retry_at"] is None
+        assert status["reachable"] is True
+        assert "network_health" in status["endpoint_errors"]
+
+    def test_all_endpoints_timeout_records_single_failure_and_backs_off(self):
+        """ticket 有效但所有端点都超时 = NC 整体无响应：只记一次失败并退避。"""
+        calls = {"ticket": 0, "gets": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/ticket"):
+                calls["ticket"] += 1
+                return _ticket_response()
+            calls["gets"] += 1
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        async def scenario():
+            driver = NetconDriver(
+                make_settings(nc_retry_interval=60.0), transport=httpx.MockTransport(handler)
+            )
+            try:
+                first = await driver.collect()
+                second = await driver.collect()
+                return first, second, driver.status()
+            finally:
+                await driver.close()
+
+        first, second, status = run_async(scenario())
+        assert first.ok is False
+        assert second.ok is False
+        assert calls["gets"] == 5  # 第二轮在退避窗口内，没有再打网络
+        assert status["failures"] == 1  # 一轮全部超时只记一次失败，不是每个端点各记一次
+        assert status["next_retry_at"] is not None
+        assert status["reachable"] is False
+        assert "全部端点" in (status["last_error"] or "")
+
+    def test_expired_ticket_is_renewed_once_under_concurrency(self):
+        """ticket 失效时 5 个并发请求只登录一次（登录有锁），而不是各登各的。"""
+        calls = {"ticket": 0}
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/ticket"):
+                calls["ticket"] += 1
+                await asyncio.sleep(0.02)  # 让并发的 5 个请求真正交错
+                return _ticket_response(ticket="T-{}".format(calls["ticket"]))
+            response = _endpoint_response(request.url.path)
+            if response is not None:
+                return response
+            return httpx.Response(200, json=load_fixture("netcon_empty_response.json"))
+
+        async def scenario():
+            driver = NetconDriver(make_settings(), transport=httpx.MockTransport(handler))
+            try:
+                await driver.collect()
+                driver._ticket_at -= 1000.0  # noqa: SLF001 - 模拟 ticket 过期
+                result = await driver.collect()
+                return result, calls["ticket"], driver.login_count
+            finally:
+                await driver.close()
+
+        result, ticket_calls, logins = run_async(scenario())
+        assert result.ok is True
+        assert ticket_calls == 2  # 首轮 1 次 + 过期后 1 次；没有锁时是 6 次
+        assert logins == 2
+
+    def test_rejected_ticket_is_renewed_once_under_concurrency(self):
+        """NC 重启后旧票被全部拒掉（403）：5 个并发请求只重登一次，然后复用新票。
+
+        2026-11-26 PT 重启后线上实测：这条分支原来绕过登录锁，5 个端点各登一次。
+        """
+        calls = {"ticket": 0}
+        state = {"reject_old": False}
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/ticket"):
+                calls["ticket"] += 1
+                await asyncio.sleep(0.02)  # 让并发的 5 个请求真正交错
+                return _ticket_response(ticket="T-{}".format(calls["ticket"]))
+            token = request.headers.get("x-auth-token")
+            if state["reject_old"] and token != "T-2":
+                return httpx.Response(403, json={"response": {"errorCode": "TOKEN_INVALID"}})
+            response = _endpoint_response(request.url.path)
+            if response is not None:
+                return response
+            return httpx.Response(200, json=load_fixture("netcon_empty_response.json"))
+
+        async def scenario():
+            driver = NetconDriver(make_settings(), transport=httpx.MockTransport(handler))
+            try:
+                assert await driver.probe() is True  # 拿到第一张票 T-1
+                state["reject_old"] = True  # NC 重启：T-1 作废
+                result = await driver.collect()
+                return result, calls["ticket"], driver.login_count
+            finally:
+                await driver.close()
+
+        result, ticket_calls, logins = run_async(scenario())
+        assert result.ok is True
+        assert len(result.devices) == 3
+        assert ticket_calls == 2  # 首登 1 次 + 被拒后重登 1 次；不加锁时是 6 次
+        assert logins == 2
+
     def test_ticket_cached_and_proactively_renewed(self):
         """同一轮/跨轮复用 ticket；接近 idleTimeout(900s) 时主动续期。"""
         calls = {"ticket": 0}

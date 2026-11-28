@@ -416,7 +416,10 @@ class Store:
             )
 
             topology_payload = result.topology.model_dump_json()
-            payload_hash = hashlib.sha1(topology_payload.encode("utf-8")).hexdigest()
+            # captured_at 每轮都变，哈希时必须排除，否则“内容不变不新增”永远不成立，
+            # 表会以每轮一行的速度增长（2026-11-26 实测 15000+ 行，占库一半以上）。
+            content = result.topology.model_dump_json(exclude={"captured_at"})
+            payload_hash = hashlib.sha1(content.encode("utf-8")).hexdigest()
             last = conn.execute(
                 "SELECT id, payload_hash FROM topology_snapshots ORDER BY id DESC LIMIT 1"
             ).fetchone()
@@ -860,6 +863,21 @@ class Store:
             cursor = conn.execute(
                 "DELETE FROM alerts WHERE state IN ('cleared','info') AND created_at < ?",
                 (cutoff,),
+            )
+            return cursor.rowcount or 0
+
+    def prune_topology_snapshots(self, keep: int = 24) -> int:
+        """只保留最近 ``keep`` 行拓扑快照，返回删除的行数。
+
+        拓扑内容不变时不新增行；留下来的行只用于启动迁移时回填端口速率，没有任何
+        接口读取更早的历史，留着只会把库写大。
+        """
+        keep = max(int(keep), 1)
+        with self._db() as conn:
+            cursor = conn.execute(
+                "DELETE FROM topology_snapshots WHERE id NOT IN "
+                "(SELECT id FROM topology_snapshots ORDER BY id DESC LIMIT ?)",
+                (keep,),
             )
             return cursor.rowcount or 0
 

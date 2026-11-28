@@ -164,6 +164,8 @@ class TestPipelineHostFreshness:
             driver="netcon",
             poll_interval=3600.0,
             simulate_metrics=False,
+            # 考察 host 新鲜度，不是防抖：关掉“连续 N 轮确认”
+            alert_confirm_rounds=1,
         )
         store = Store(settings.db_path)
         store.init_db()

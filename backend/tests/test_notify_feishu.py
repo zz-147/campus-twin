@@ -570,7 +570,8 @@ class TestApplyConfig:
 class TestPipelineRecoveryNotify:
     def test_pipeline_sends_alert_then_recovery_card(self, tmp_path):
         mock = MockWebhook()
-        settings = make_settings(tmp_path, driver="netcon")
+        # 考察告警/恢复卡片，不是防抖：关掉“连续 N 轮确认”
+        settings = make_settings(tmp_path, driver="netcon", alert_confirm_rounds=1)
         store = Store(settings.db_path)
         store.init_db()
         healthy = make_result(
@@ -623,7 +624,10 @@ class TestPipelineRecoveryNotify:
 
     def test_pipeline_skips_recovery_when_disabled(self, tmp_path):
         mock = MockWebhook()
-        settings = make_settings(tmp_path, driver="netcon", notify_on_recovery=False)
+        # 考察恢复通知开关，不是防抖：关掉“连续 N 轮确认”
+        settings = make_settings(
+            tmp_path, driver="netcon", notify_on_recovery=False, alert_confirm_rounds=1
+        )
         store = Store(settings.db_path)
         store.init_db()
         driver = ScriptedDriver(

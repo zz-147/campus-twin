@@ -106,7 +106,7 @@ curl.exe http://127.0.0.1:8000/api/detection/rules
 | `NC_USERNAME` / `NC_PASSWORD` | `admin` / `cisco` | NC 管理员账号（PT 示例工程默认） |
 | `NC_TIMEOUT` | `5.0` | 单次 HTTP 超时（秒） |
 | `NC_RETRY_INTERVAL` | `15.0` | 连接失败后的首次重试间隔，之后指数退避 |
-| `NC_MAX_RETRY_INTERVAL` | `120.0` | 退避上限（秒） |
+| `NC_MAX_RETRY_INTERVAL` | `120.0` | 退避上限（秒）。退避只在登录失败或一轮内全部端点都超时/连接失败时触发；单个端点超时只算该端点失败，其余端点照常采集 |
 | `POLL_INTERVAL` | `5.0` | 采集轮询周期（秒） |
 | `COLLECT_TIMEOUT` | `30.0` | 单轮采集硬超时（防驱动卡死） |
 | `DRIVER` | `netcon` | `netcon` / `simulator` / `auto` |
@@ -114,6 +114,10 @@ curl.exe http://127.0.0.1:8000/api/detection/rules
 | `DB_PATH` | `backend/data/campus_twin.db` | SQLite 路径 |
 | `METRICS_RETENTION_SECONDS` | `3600` | 指标点保留时长，超期自动清理 |
 | `ALERT_RETENTION_DAYS` | `7` | 历史告警 TTL（只清理 cleared/info，active 不删） |
+| `ALERT_CONFIRM_ROUNDS` | `3` | 告警防抖：同一故障连续 N 轮采集异常才生成告警（`1` = 关闭；首轮基线不受影响） |
+| `ORPHAN_CONFIRM_ROUNDS` | `12` | 目标（设备/主机/链路）连续 N 轮不在采集结果里，它的 active 告警按“目标已不存在”清除（`0` = 关闭） |
+| `RECOVERY_GRACE_ROUNDS` | `12` | 采集中断后恢复的宽限期：恢复后的前 N 轮里新告警要连续 N 轮异常才生成（`0` = 关闭） |
+| `RECOVERY_OUTAGE_ROUNDS` | `6` | 连续失败多少轮算“采集中断”，达到后才启用上面的宽限期 |
 | `LOG_LEVEL` | `INFO` | 日志级别 |
 | `MAX_ALERTS` | `200` | `/api/alerts` 默认上限 |
 | `PATH_TRACE_CACHE_SECONDS` | `120` | W10 路径追踪同源/目的缓存时长 |
@@ -197,7 +201,19 @@ curl.exe -X POST http://127.0.0.1:8000/api/debug/simulator/reset
    （例如“本轮清除 6 条告警（其中 3 条因 NC 问题记录滞后…）”）；
 3. **历史告警 TTL**：默认保留 7 天（`ALERT_RETENTION_DAYS`），后台定期清理
    `cleared`/`info`，`active` 故障不因时间长被删除；
-4. **API 过滤**：`/api/alerts?state=active|cleared|info|all`，配合 `summary` 统计。
+4. **API 过滤**：`/api/alerts?state=active|cleared|info|all`，配合 `summary` 统计；
+5. **告警防抖**：同一故障要连续 `ALERT_CONFIRM_ROUNDS`（默认 3）轮采集异常才生成告警，
+   NC 偶发的单轮超时 / Unreachable 不再变成一条告警加一封通知。info 事件与恢复事件不防抖，
+   对应端点失败的轮次不计数也不清零；`/api/health` 的 `detection.pending_confirm` 是还在
+   累计的候选数；
+6. **目标消失的告警自动失效**：在 NC 里删设备、在 PT 里换拓扑后，旧告警等不到“目标恢复”。
+   目标连续 `ORPHAN_CONFIRM_ROUNDS`（默认 12，约 1 分钟）轮不在采集结果里，告警按
+   “目标已不存在”清除（`alerts_cleared` 里带 `target_gone=true`），不发恢复卡片；
+7. **采集中断后恢复的宽限期**：连续 `RECOVERY_OUTAGE_ROUNDS`（默认 6）轮采集失败后恢复时，
+   NC 常把还在引导的设备报成 Unreachable（重启 PT 后约 1 分钟）。恢复后的前
+   `RECOVERY_GRACE_ROUNDS`（默认 12）轮里，新出现的告警要连续 12 轮异常才生成：瞬态被挡掉，
+   真实故障照常告警，只是晚约 1 分钟。`/api/health` 的 `detection.recovery_grace_rounds_left`
+   是剩余的宽限轮数。
 
 ### 时间基准（observed_at vs source_ts）
 
