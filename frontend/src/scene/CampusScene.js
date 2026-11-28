@@ -137,7 +137,8 @@ export class CampusScene {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
     this.controls.minDistance = 45;
-    this.controls.maxDistance = 900;
+    // 上限要容得下窄窗口下的默认取景（两侧面板占掉大半画面时镜头会退到 900 以外）
+    this.controls.maxDistance = 1600;
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.autoRotateSpeed = 0.55;
     this.controls.update();
@@ -351,35 +352,148 @@ export class CampusScene {
     return true;
   }
 
-  /** 根据楼栋包围盒计算默认相机视角（适配任意数量/位置的楼栋） */
+  /**
+   * 量出两侧浮层（左下告警面板 / 右侧信息坞）和顶栏之间真正露出来的画面，
+   * 换算成以画面中心为原点的 NDC 取景框（半宽 / 半高）。
+   *
+   * 这几块面板是固定像素宽度的覆盖层：窄窗口里它们占掉大半个画面，所以取景必须按
+   * 实际占宽来算，而不是用一个与窗口无关的固定系数。
+   */
+  _measureViewBox() {
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    const origin = this.container.getBoundingClientRect();
+    const pad = 24;
+    let left = pad;
+    let right = width - pad;
+    let top = pad;
+    const rectOf = (selector) => {
+      const element = document.querySelector(selector);
+      if (!element) return null;
+      const style = window.getComputedStyle(element);
+      if (style.display === 'none' || style.visibility === 'hidden') return null;
+      const rect = element.getBoundingClientRect();
+      if (rect.width < 24 || rect.height < 24) return null;
+      return {
+        left: rect.left - origin.left,
+        right: rect.right - origin.left,
+        bottom: rect.bottom - origin.top,
+      };
+    };
+    for (const selector of ['.alerts-panel', '.right-dock']) {
+      const rect = rectOf(selector);
+      if (!rect) continue;
+      if (rect.left < width / 2) left = Math.max(left, rect.right + pad);
+      else right = Math.min(right, rect.left - pad);
+    }
+    const topbar = rectOf('.topbar');
+    if (topbar) top = Math.max(top, topbar.bottom + pad);
+    // 面板把画面挤得只剩一条缝时（极窄窗口）退回整幅画面，先保证场景看得见
+    if (right - left < width * 0.3) {
+      left = pad;
+      right = width - pad;
+    }
+    return {
+      halfW: Math.max(0.2, Math.min((right / width) * 2 - 1, 1 - (left / width) * 2)),
+      halfH: Math.max(0.2, Math.min(1 - (top / height) * 2, 1 - (pad / height) * 2)),
+    };
+  }
+
+  /**
+   * 根据楼栋包围盒计算默认相机视角：让整个校园落在两侧面板之间（适配任意数量/位置的楼栋）。
+   *
+   * - 场景默认自动旋转，是绕视线目标点转的：目标点放在校园中心，并按“能圈住整个校园的
+   *   水平圆”取景，这样转到任何角度都不会有楼栋钻到面板下面；
+   * - 取景框来自 _measureViewBox()，所以窄窗口自动退远、宽窗口自动贴近；
+   * - 返回默认视角是否变了：窗口或面板尺寸变了、楼栋没变时调用方也要重算。
+   */
   _updateCampusBounds() {
-    if (!this._buildings.length) return;
+    if (!this._buildings.length) return false;
     let minX = Infinity;
     let maxX = -Infinity;
     let minZ = Infinity;
     let maxZ = -Infinity;
+    let maxHeight = 0;
     for (const building of this._buildings) {
       minX = Math.min(minX, building.x - building.width / 2);
       maxX = Math.max(maxX, building.x + building.width / 2);
       minZ = Math.min(minZ, building.z - building.depth / 2);
       maxZ = Math.max(maxZ, building.z + building.depth / 2);
+      maxHeight = Math.max(maxHeight, building.height);
     }
     const centerX = (minX + maxX) / 2;
     const centerZ = (minZ + maxZ) / 2;
     const span = Math.max(maxX - minX, maxZ - minZ, 260);
-    // 两侧面板（告警列表 / 设备详情）各占掉约四分之一屏宽，按 320 取景时四角的楼栋会被挡住，
-    // 所以取景范围收窄到 245，让镜头退远一些，整张布局落在两块面板之间。
-    const scale = Math.max(1, span / 245);
-    this._campusCenter = { x: centerX, z: centerZ };
-    this._defaultTarget = new THREE.Vector3(centerX + 44, 0, centerZ - 20 * scale);
-    this._defaultCamera = new THREE.Vector3(
-      this._defaultTarget.x,
-      166 * scale,
-      this._defaultTarget.z + 290 * scale,
+    const radius = Math.hypot(maxX - centerX, maxZ - centerZ) + 12;
+    const top = maxHeight + 28; // 楼顶上方还有楼栋名标签
+    const { halfW, halfH } = this._measureViewBox();
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const aspect = this.camera.aspect || 1;
+
+    // 采样上下两圈：校园绕自身中心旋转时，圆上的采样点在任何角度都代表校园的边缘
+    const samples = [];
+    const RING = 24;
+    for (let index = 0; index < RING; index += 1) {
+      const angle = (index / RING) * Math.PI * 2;
+      const x = centerX + Math.cos(angle) * radius;
+      const z = centerZ + Math.sin(angle) * radius;
+      samples.push(new THREE.Vector3(x, 0, z), new THREE.Vector3(x, top, z));
+    }
+    const direction = new THREE.Vector3(0, 166, 290).normalize(); // 俯角约 30°，从 +z 看向校园
+    const target = new THREE.Vector3(centerX, 0, centerZ);
+    const probe = new THREE.PerspectiveCamera(
+      this.camera.fov,
+      aspect,
+      this.camera.near,
+      this.camera.far,
     );
+    const ndc = new THREE.Vector3();
+    // 初值：水平方向刚好放得下。近处的点在透视上更大，所以再用采样点校验、逐步退远
+    let distance = Math.max(180, radius / (halfW * tanHalf * aspect));
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      probe.position.copy(target).addScaledVector(direction, distance);
+      probe.lookAt(target);
+      probe.updateMatrixWorld();
+      let inside = true;
+      for (const point of samples) {
+        ndc.copy(point).project(probe);
+        if (Math.abs(ndc.x) > halfW || Math.abs(ndc.y) > halfH) {
+          inside = false;
+          break;
+        }
+      }
+      if (inside) break;
+      distance *= 1.03;
+    }
+    const position = target.clone().addScaledVector(direction, distance);
+    const changed =
+      this._defaultCamera.distanceToSquared(position) > 0.01 ||
+      this._defaultTarget.distanceToSquared(target) > 0.01;
+    this._campusCenter = { x: centerX, z: centerZ };
+    this._defaultTarget = target;
+    this._defaultCamera = position;
     // 相机远裁剪面随场景范围放大
-    this.camera.far = Math.max(2400, span * 8);
+    this.camera.far = Math.max(2400, distance * 4 + span * 2);
     this.camera.updateProjectionMatrix();
+    // 雾从校园远端之外才开始：镜头退远后（窄窗口）校园不能被雾吃掉
+    this.scene.fog.near = Math.max(420, distance + radius * 0.45);
+    this.scene.fog.far = this.scene.fog.near + 530;
+    return changed;
+  }
+
+  /**
+   * 窗口或面板尺寸变了：重算默认取景。用户没有手动操作过相机时跟着移过去；
+   * 操作过则只更新“复位视角”的落点，不把镜头拉回来。
+   */
+  _scheduleRefit() {
+    if (this._refitFrame) return;
+    this._refitFrame = requestAnimationFrame(() => {
+      this._refitFrame = 0;
+      if (!this._sceneLoadedFromConfig || !this._buildings.length) return;
+      if (this._updateCampusBounds() && !this._userInteracted) {
+        this._tweenCamera(this._defaultCamera, this._defaultTarget, 450);
+      }
+    });
   }
 
   _initGroups() {
@@ -485,10 +599,18 @@ export class CampusScene {
       this.camera.aspect = width / height;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(width, height);
+      // 两侧面板是固定像素宽度：窗口一变，它们占掉的比例就变，默认取景要跟着重算
+      this._scheduleRefit();
     };
     this._resizeObserver = new ResizeObserver(this._resize);
     this._resizeObserver.observe(this.container);
     window.addEventListener('resize', this._resize);
+    // 面板自己变宽变窄（跨过 1250px 断点、AI 面板放大）不会触发 window 的 resize，单独观察
+    this._panelObserver = new ResizeObserver(() => this._scheduleRefit());
+    for (const selector of ['.alerts-panel', '.right-dock']) {
+      const element = document.querySelector(selector);
+      if (element) this._panelObserver.observe(element);
+    }
   }
 
   _startIntro() {
@@ -1165,6 +1287,8 @@ export class CampusScene {
     this._disposePathObjects();
     this.renderer.setAnimationLoop(null);
     this._resizeObserver?.disconnect();
+    this._panelObserver?.disconnect();
+    if (this._refitFrame) cancelAnimationFrame(this._refitFrame);
     window.removeEventListener('resize', this._resize);
     document.removeEventListener('keydown', this._onKeyDown);
     this.domElement.removeEventListener('pointerdown', this._onPointerDown);
