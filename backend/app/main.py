@@ -49,6 +49,7 @@ from app import __version__
 from app.alert_groups import build_alert_groups
 from app.collectors.simulator import SimulatorDriver
 from app.config import BACKEND_DIR, Settings
+from app.inspection import InspectionService
 from app.notify import NotifyConfigError, NotifyService
 from app.path_trace import PathTraceService
 from app.pipeline import CollectorPipeline, build_drivers, iso_time
@@ -391,9 +392,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         )
         app.state.pipeline = pipeline
         await pipeline.start()
+        # 智能巡检：定时生成巡检报告并推送通知（INSPECTION_INTERVAL_SECONDS，0 = 只手动）
+        inspection = InspectionService(store, settings, notify, pipeline)
+        app.state.inspection = inspection
+        await inspection.start()
         try:
             yield
         finally:
+            await inspection.stop()
             await pipeline.stop()
             await notify.stop()
             logger.info("HTTP 服务已关闭")
@@ -618,6 +624,32 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def alerts_summary() -> Dict[str, Any]:
         """告警生命周期统计（active/cleared/info）。"""
         return app.state.store.alert_stats()
+
+    @app.get("/api/alerts/trend", tags=["data"])
+    def alerts_trend(
+        hours: float = Query(default=24.0, ge=0.5, le=168.0, description="统计最近多少小时"),
+        points: int = Query(default=48, ge=6, le=200, description="时间桶数量"),
+    ) -> Dict[str, Any]:
+        """告警 24 小时趋势（等宽时间桶计数，前端告警面板画曲线用）。"""
+        return app.state.store.alert_trend(hours=hours, points=points)
+
+    # ------------------------------------------------------------------ #
+    # 智能巡检报告
+    # ------------------------------------------------------------------ #
+    @app.get("/api/inspection", tags=["inspection"])
+    def inspection_latest() -> Dict[str, Any]:
+        """最近一份巡检报告（服务启动时会尝试从 data/inspection_latest.json 恢复）。"""
+        service: Optional[InspectionService] = getattr(app.state, "inspection", None)
+        return {"available": bool(service and service.latest), "report": service.latest if service else None}
+
+    @app.post("/api/inspection/run", tags=["inspection"])
+    async def inspection_run() -> Dict[str, Any]:
+        """立即执行一次巡检：生成报告、落盘并投递通知（通知未开启时只落盘）。"""
+        service: Optional[InspectionService] = getattr(app.state, "inspection", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="巡检服务未就绪")
+        report = await service.run_once(trigger="manual")
+        return {"ok": True, "report": report}
 
     # ------------------------------------------------------------------ #
     # W9 告警数据管理（软删除 / 清空 / 静默 / 恢复 + 审计）

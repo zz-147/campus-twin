@@ -882,6 +882,62 @@ class Store:
             return cursor.rowcount or 0
 
     # ------------------------------------------------------------------ #
+    # 告警统计（24h 趋势 / 巡检报告用）
+    # ------------------------------------------------------------------ #
+    def alert_trend(self, hours: float = 24.0, points: int = 48) -> Dict[str, Any]:
+        """按等宽时间桶统计最近 N 小时产生的告警数（含 active/cleared/info，不含软删除）。
+
+        返回 ``{"hours", "points": [{"t": 桶起点 epoch, "count": n}], "total"}``。
+        """
+        hours = max(float(hours), 0.1)
+        points = max(min(int(points), 200), 1)
+        now = time.time()
+        start = now - hours * 3600.0
+        width = hours * 3600.0 / points
+        counts = [0] * points
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT created_at FROM alerts WHERE created_at >= ? AND deleted_at IS NULL",
+                (start,),
+            ).fetchall()
+        for row in rows:
+            index = int((row["created_at"] - start) / width)
+            if 0 <= index < points:
+                counts[index] += 1
+        return {
+            "hours": round(hours, 2),
+            "points": [
+                {"t": start + index * width, "count": counts[index]}
+                for index in range(points)
+            ],
+            "total": sum(counts),
+        }
+
+    def alert_counts(self, hours: float = 24.0) -> Dict[str, int]:
+        """最近 N 小时告警按 alert_type 的计数（不含软删除）。"""
+        cutoff = time.time() - max(float(hours), 0.1) * 3600.0
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT alert_type, COUNT(*) AS cnt FROM alerts "
+                "WHERE created_at >= ? AND deleted_at IS NULL "
+                "GROUP BY alert_type ORDER BY cnt DESC",
+                (cutoff,),
+            ).fetchall()
+        return {row["alert_type"]: row["cnt"] for row in rows}
+
+    def alert_flaps(self, hours: float = 24.0, top: int = 3) -> List[Dict[str, Any]]:
+        """最近 N 小时按 dedup_key 统计告警次数（抖动最多的目标排前）。"""
+        cutoff = time.time() - max(float(hours), 0.1) * 3600.0
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT dedup_key, COUNT(*) AS cnt FROM alerts "
+                "WHERE created_at >= ? AND dedup_key != '' AND deleted_at IS NULL "
+                "GROUP BY dedup_key ORDER BY cnt DESC LIMIT ?",
+                (cutoff, max(int(top), 1)),
+            ).fetchall()
+        return [{"dedup_key": row["dedup_key"], "count": row["cnt"]} for row in rows]
+
+    # ------------------------------------------------------------------ #
     # 健康问题
     # ------------------------------------------------------------------ #
     def load_issues(

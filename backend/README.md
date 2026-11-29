@@ -118,6 +118,7 @@ curl.exe http://127.0.0.1:8000/api/detection/rules
 | `ORPHAN_CONFIRM_ROUNDS` | `12` | 目标（设备/主机/链路）连续 N 轮不在采集结果里，它的 active 告警按“目标已不存在”清除（`0` = 关闭） |
 | `RECOVERY_GRACE_ROUNDS` | `12` | 采集中断后恢复的宽限期：恢复后的前 N 轮里新告警要连续 N 轮异常才生成（`0` = 关闭） |
 | `RECOVERY_OUTAGE_ROUNDS` | `6` | 连续失败多少轮算“采集中断”，达到后才启用上面的宽限期 |
+| `INSPECTION_INTERVAL_SECONDS` | `3600` | 定时巡检间隔（秒）：每 N 秒生成巡检报告并推送通知，报告缓存在 `data/inspection_latest.json`；`0` = 关闭定时，仍可 `POST /api/inspection/run` 手动触发 |
 | `LOG_LEVEL` | `INFO` | 日志级别 |
 | `MAX_ALERTS` | `200` | `/api/alerts` 默认上限 |
 | `PATH_TRACE_CACHE_SECONDS` | `120` | W10 路径追踪同源/目的缓存时长 |
@@ -246,6 +247,9 @@ PT 仿真设备时钟与宿主机实测相差约 10 分钟（NC `issueTimestamp=
 | GET | `/api/issues` | 当前活跃健康问题；每条含 `observed_at` / `source_ts` / `stale_source` |
 | GET | `/api/alerts?limit=100&severity=&state=all` | 告警历史：`state=active/cleared/info/all`，响应含 `summary` 统计 |
 | GET | `/api/alerts/summary` | 告警生命周期统计（active/cleared/info/total） |
+| GET | `/api/alerts/trend?hours=24&points=48` | 告警趋势（等宽时间桶计数，前端告警面板迷你曲线；hours ≤ 168，points 6–200） |
+| GET | `/api/inspection` | 最近一份巡检报告（启动时从 `data/inspection_latest.json` 恢复） |
+| POST | `/api/inspection/run` | 立即巡检：聚合设备/主机/告警/采集状态生成报告，落盘并推送通知卡片 |
 | GET | `/api/metrics/{device_id}?limit=240&metric=` | 设备指标时序（`source` 恒为 `simulator`）；端口指标带 `speed_bps` / `clamped`（W3.1 物理约束） |
 | GET | `/api/network-health` | 网络健康总览（W3.1 字段自洽：`device_*`/`health_percentage` 自算 + `nc_*` 原始字段并存 + `source_of_truth`/`device_count` 审计字段） |
 | GET | `/api/drivers` | 当前驱动 / 指标生成器 / 可选驱动说明 |

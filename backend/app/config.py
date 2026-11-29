@@ -112,6 +112,11 @@ class Settings:
     recovery_grace_rounds: int = 12
     recovery_outage_rounds: int = 6
 
+    # ---- 智能巡检 ----
+    # 定时巡检间隔（秒）：每 N 秒生成一份巡检报告并推送通知；0 = 关闭定时，
+    # 仍可 POST /api/inspection/run 手动触发。报告同时缓存在 data/inspection_latest.json。
+    inspection_interval_seconds: int = 3600
+
     # ---- W10 路径追踪 ----
     path_trace_cache_seconds: float = 120.0  # 同 source/dest 缓存 2 分钟
     path_trace_timeout: float = 30.0  # NC flow-analysis 轮询总超时
@@ -179,6 +184,9 @@ class Settings:
             ),
             recovery_outage_rounds=int(
                 _env_float("RECOVERY_OUTAGE_ROUNDS", cls.recovery_outage_rounds)
+            ),
+            inspection_interval_seconds=int(
+                _env_float("INSPECTION_INTERVAL_SECONDS", cls.inspection_interval_seconds)
             ),
             path_trace_cache_seconds=_env_float(
                 "PATH_TRACE_CACHE_SECONDS", cls.path_trace_cache_seconds

@@ -69,6 +69,7 @@ FEISHU_RECOVERY_TEMPLATE = "green"
 PAYLOAD_ALERT = "alert"
 PAYLOAD_RECOVERY = "recovery"
 PAYLOAD_TEST = "test"
+PAYLOAD_REPORT = "report"
 
 #: 卡片备注行（固定话术：只通知、不替代平台数据）
 FEISHU_NOTE = "Campus Twin 数字孪生运维平台 · 仅通知，请以平台数据为准"
@@ -375,6 +376,15 @@ class NotifyService:
             return False
         return self._put({"kind": PAYLOAD_RECOVERY, "data": data}, dedup_key)
 
+    def enqueue_report(self, report: Dict[str, Any]) -> bool:
+        """把巡检报告投递为通知卡片；通知未开启时返回 False（报告本身照常生成）。
+
+        巡检报告不做 5 分钟去重：每份报告都是一次完整巡检的结果。
+        """
+        if not self.enabled or self._queue is None:
+            return False
+        return self._put({"kind": PAYLOAD_REPORT, "data": report}, None)
+
     def notify_recoveries(self, alerts: Sequence[Any]) -> int:
         """批量投递本轮恢复事件；单轮过多时合并为一张“批量恢复”卡片。
 
@@ -657,6 +667,113 @@ class NotifyService:
             )
         )
 
+    # ---- 巡检报告卡片 -------------------------------------------------- #
+    @staticmethod
+    def _report_view(report: Dict[str, Any]) -> Dict[str, Any]:
+        """巡检报告 dict -> 卡片展示字段。"""
+        devices = report.get("devices") or {}
+        hosts = report.get("hosts") or {}
+        alerts = report.get("alerts") or {}
+        issues = report.get("issues") or {}
+        collection = report.get("collection") or {}
+        trigger = {"manual": "手动触发", "schedule": "定时巡检"}.get(
+            report.get("trigger"), str(report.get("trigger") or "-")
+        )
+        summary = "\n".join(
+            "· {}".format(line) for line in (report.get("summary") or [])
+        )
+        return {
+            "title": "智能巡检报告（{}）".format(trigger),
+            "time_text": _beijing_time(report.get("generated_at")),
+            "devices": "{}/{} 台在线 · 链路 {}".format(
+                devices.get("reachable"), devices.get("total"), devices.get("links")
+            ),
+            "hosts": "{}/{} 台可达".format(hosts.get("ok"), hosts.get("total")),
+            "alerts": "活跃 {} · 24 小时 {} 条".format(
+                alerts.get("active"), alerts.get("last24h")
+            ),
+            "issues": "{} 条 · 其中 NC 记录滞后 {}".format(
+                issues.get("active"), issues.get("stale_source")
+            ),
+            "collection": "{}（累计 {} 轮）".format(
+                "异常" if collection.get("stale") else "正常", collection.get("polls")
+            ),
+            "summary": summary or "-",
+        }
+
+    def _report_card(self, view: Dict[str, Any]) -> Dict[str, Any]:
+        """飞书 interactive 巡检卡片（绿色 header + 摘要块）。"""
+        pairs = [
+            ("设备", view["devices"]),
+            ("主机", view["hosts"]),
+            ("告警", view["alerts"]),
+            ("NC 问题", view["issues"]),
+        ]
+        fields = [
+            {
+                "is_short": True,
+                "text": {"tag": "lark_md", "content": "**{}**\n{}".format(label, value)},
+            }
+            for label, value in pairs
+        ]
+        fields.append(
+            {
+                "is_short": False,
+                "text": {"tag": "lark_md", "content": "**采集**\n{}".format(view["collection"])},
+            }
+        )
+        elements: List[Dict[str, Any]] = [
+            {"tag": "div", "fields": fields},
+            {
+                "tag": "div",
+                "text": {"tag": "lark_md", "content": "**巡检摘要**\n{}".format(view["summary"])},
+            },
+            {"tag": "hr"},
+            {"tag": "note", "elements": [{"tag": "plain_text", "content": FEISHU_NOTE}]},
+        ]
+        if self.link_url:
+            elements.append(
+                {
+                    "tag": "action",
+                    "actions": [
+                        {
+                            "tag": "button",
+                            "text": {"tag": "plain_text", "content": FEISHU_LINK_BUTTON},
+                            "type": "primary",
+                            "url": self.link_url,
+                        }
+                    ],
+                }
+            )
+        return {
+            "msg_type": "interactive",
+            "card": {
+                "config": {"wide_screen_mode": True},
+                "header": {
+                    "title": {"tag": "plain_text", "content": "【巡检】{}".format(view["title"])},
+                    "template": "green",
+                },
+                "elements": elements,
+            },
+        }
+
+    def _payload_for_report(self, report: Dict[str, Any]) -> Dict[str, Any]:
+        view = self._report_view(report)
+        if self.webhook_type == "feishu":
+            return self._report_card(view)
+        markdown = (
+            "### 【巡检】{}\n- **设备**: {}\n- **主机**: {}\n- **告警**: {}\n"
+            "- **NC 问题**: {}\n- **采集**: {}\n{}"
+        ).format(
+            view["title"], view["devices"], view["hosts"], view["alerts"],
+            view["issues"], view["collection"], view["summary"],
+        )
+        if self.webhook_type == "dingtalk":
+            return {"msgtype": "markdown", "markdown": {"title": "【巡检】{}".format(view["title"]), "text": markdown}}
+        if self.webhook_type == "wecom":
+            return {"msgtype": "markdown", "markdown": {"content": markdown}}
+        return {"kind": PAYLOAD_REPORT, **view}
+
     # ---- 飞书 interactive 卡片 ---------------------------------------- #
     @staticmethod
     def _header_title(kind: str, title: str) -> str:
@@ -795,6 +912,8 @@ class NotifyService:
     def _payload_for_item(self, item: Dict[str, Any]) -> Dict[str, Any]:
         kind = str(item.get("kind") or PAYLOAD_ALERT)
         data = item.get("data") or {}
+        if kind == PAYLOAD_REPORT:
+            return self._payload_for_report(data)
         if kind == PAYLOAD_RECOVERY:
             return self._payload_for_recovery(data)
         return self._payload_for_alert(data, kind=kind)
