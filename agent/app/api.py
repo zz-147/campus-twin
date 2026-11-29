@@ -95,6 +95,7 @@ ROLE_WHITELISTS: Dict[str, List[str]] = {
     "scene": ["get_scene"],
     "recon": ["get_devices", "get_topology", "get_hosts", "get_scene", "get_new_devices"],
     "steward": ["get_alerts", "get_audit"],
+    "topology_plan": ["get_scene", "get_topology", "get_devices", "search_knowledge"],
 }
 
 
@@ -374,6 +375,13 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
                 {"name": "scene", "label": "场景构建 Agent", "tools": ROLE_WHITELISTS["scene"]},
                 {"name": "recon", "label": "接入侦察 Agent", "tools": ROLE_WHITELISTS["recon"]},
                 {"name": "steward", "label": "数据治理 Agent", "tools": ROLE_WHITELISTS["steward"]},
+                {
+                    "name": "topology_plan",
+                    "label": "拓扑规划 Agent",
+                    "tools": ROLE_WHITELISTS["topology_plan"],
+                    "note": "自然语言 -> 校园网拓扑设计草案（LLM 定制 + 启发式兜底）；"
+                            "产出 save_topology_draft 确认卡片，确认后存入拓扑规划画布",
+                },
             ],
             "inference_rules": [
                 "1. 拓扑邻居楼栋",

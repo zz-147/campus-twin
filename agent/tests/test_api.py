@@ -85,7 +85,7 @@ def test_roles_endpoint(client: TestClient) -> None:
     assert body["engine"] == "langgraph"
     assert "wait_confirm" in body["graph"]["nodes"]
     sub_names = [item["name"] for item in body["sub_agents"]]
-    assert sub_names == ["onboarding", "scene", "recon", "steward"]
+    assert sub_names == ["onboarding", "scene", "recon", "steward", "topology_plan"]
     readonly_names = [item["name"] for item in body["readonly_capabilities"]]
     assert readonly_names == ["path_trace", "alert_groups", "notify"]
     assert "apply_scene_device" in body["action_types"]
