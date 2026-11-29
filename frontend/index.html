@@ -331,6 +331,10 @@
                 </div>
                 <div class="designer-actions">
                   <span class="designer-status" id="designer-status">未加载</span>
+                  <button class="btn" id="design-import-live" title="把当前 NC 采集的实测拓扑反向转成设计稿">从实测导入</button>
+                  <button class="btn" id="design-import" title="导入拓扑设计 JSON 文件">导入</button>
+                  <button class="btn" id="design-export" title="导出当前草案为 JSON 文件（分享/备份）">导出</button>
+                  <input type="file" id="design-import-file" accept=".json,application/json" hidden />
                   <button class="btn" id="design-save">保存草案</button>
                   <button class="btn primary" id="design-generate">生成配置</button>
                   <button class="btn" id="design-apply">应用到 3D 场景</button>
@@ -343,8 +347,26 @@
                   <div class="designer-hint" id="designer-hint">点器件后点画布放置；连线点两台设备；空白拖动平移；滚轮缩放；点设备出编辑表单和 × 删除。</div>
                 </div>
                 <aside class="designer-side" id="designer-side">
+                  <div class="designer-side-block" id="design-ai-block">
+                    <div class="designer-side-head">
+                      <h4>AI 拓扑规划助手</h4>
+                    </div>
+                    <textarea id="design-ai-input" rows="3"
+                      placeholder="用一句话描述需求，例：帮我设计一个两栋楼、双核心、带分校区和无线AP的校园网拓扑"></textarea>
+                    <div class="design-ai-row">
+                      <button class="btn mini primary" id="design-ai-send">生成方案</button>
+                      <span class="designer-note" id="design-ai-status">真实模型回答约 15~40 秒</span>
+                    </div>
+                    <div id="design-ai-result" class="design-ai-result" hidden>
+                      <pre id="design-ai-answer"></pre>
+                      <div class="design-ai-actions">
+                        <button class="btn mini primary" id="design-ai-confirm">确认保存草案</button>
+                        <button class="btn mini" id="design-ai-cancel">放弃</button>
+                      </div>
+                    </div>
+                  </div>
                   <div id="designer-selection" class="designer-side-block">
-                    <p class="designer-empty">未选中任何元素。<br>点画布中的设备或链路进行编辑。</p>
+                    <p class="designer-empty">未选中任何元素。<br>点画布中的设备或链路进行编辑；双击删除。</p>
                   </div>
                   <div class="designer-side-block">
                     <div class="designer-side-head">

@@ -4778,3 +4778,50 @@ body.panel-dragging #scene-root canvas {
   font-size: 11px;
   color: var(--muted);
 }
+
+/* AI 拓扑规划助手（拓扑规划侧栏内嵌） */
+#design-ai-block textarea {
+  width: 100%;
+  background: rgba(15, 26, 40, 0.9);
+  border: 1px solid rgba(125, 211, 252, 0.25);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
+  padding: 6px 8px;
+  resize: vertical;
+}
+
+.design-ai-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.design-ai-result {
+  margin-top: 10px;
+  border-top: 1px solid rgba(125, 211, 252, 0.18);
+  padding-top: 8px;
+}
+
+.design-ai-result[hidden] { display: none; }
+
+.design-ai-result pre {
+  margin: 0 0 8px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #cfe6f8;
+  background: rgba(8, 14, 24, 0.7);
+  border: 1px solid rgba(125, 211, 252, 0.15);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.design-ai-actions {
+  display: flex;
+  gap: 8px;
+}

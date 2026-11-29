@@ -68,6 +68,7 @@ let notifySettings = null;
 let pageViews = null;
 let topologyDesigner = null;
 let designConfigDevice = null;
+let designAiActionId = null;
 
 // --------------------------------------------------------------------------- //
 // 启动
@@ -688,6 +689,77 @@ function bindTopologyDesigner() {
   document.getElementById('design-config-close')?.addEventListener('click', () => {
     document.getElementById('design-config-modal')?.setAttribute('hidden', '');
   });
+
+  // ---- 导出 / 导入 / 从实测导入 ----
+  document.getElementById('design-export')?.addEventListener('click', () => {
+    const design = topologyDesigner.getDesign();
+    if (!design.devices?.length) {
+      hud?.toast('画布是空的，没有可导出的设计', 'warn');
+      return;
+    }
+    const blob = new Blob([JSON.stringify(design, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'topology-design.json';
+    link.click();
+    URL.revokeObjectURL(url);
+    hud?.toast(`已导出设计（${design.devices.length} 台设备）——同学可再导入自己的画布`);
+  });
+
+  document.getElementById('design-import')?.addEventListener('click', () => {
+    document.getElementById('design-import-file')?.click();
+  });
+  document.getElementById('design-import-file')?.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const payload = JSON.parse(await file.text());
+      if (topologyDesigner.importDesign(payload)) {
+        hud?.toast(`已导入设计：${payload.devices.length} 台设备（检查后点「保存草案」生效）`);
+      }
+    } catch (error) {
+      hud?.toast(`导入失败：${error?.message || '文件不是合法 JSON'}`, 'error');
+    }
+  });
+
+  document.getElementById('design-import-live')?.addEventListener('click', () => {
+    importDesignFromLive();
+  });
+
+  // ---- AI 拓扑规划助手（拓扑页内嵌；与 AI 运维面板共用同一 Agent 服务） ----
+  document.getElementById('design-ai-send')?.addEventListener('click', () => {
+    askDesignAi();
+  });
+  document.getElementById('design-ai-input')?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      askDesignAi();
+    }
+  });
+  document.getElementById('design-ai-confirm')?.addEventListener('click', async () => {
+    if (!designAiActionId) return;
+    const button = document.getElementById('design-ai-confirm');
+    button.disabled = true;
+    setDesignAiStatus('正在保存草案…');
+    try {
+      const result = await agent.confirmAction(designAiActionId);
+      designAiActionId = null;
+      document.getElementById('design-ai-result')?.setAttribute('hidden', '');
+      setDesignAiStatus('草案已保存 ✓');
+      hud?.toast('AI 拓扑草案已保存，画布已加载');
+      await loadTopologyDesign();
+    } catch (error) {
+      setDesignAiStatus(`保存失败：${error?.message || error}`);
+      button.disabled = false;
+    }
+  });
+  document.getElementById('design-ai-cancel')?.addEventListener('click', () => {
+    designAiActionId = null;
+    document.getElementById('design-ai-result')?.setAttribute('hidden', '');
+    setDesignAiStatus('已放弃该方案');
+  });
   document.getElementById('design-config-copy')?.addEventListener('click', async () => {
     const configs = topologyDesigner.configs || {};
     const text = configs[designConfigDevice];
@@ -715,6 +787,152 @@ function bindTopologyDesigner() {
     URL.revokeObjectURL(url);
     hud?.toast(`已下载 ${names.length} 台设备的配置`);
   });
+}
+
+function setDesignAiStatus(text) {
+  const el = document.getElementById('design-ai-status');
+  if (el) el.textContent = text;
+}
+
+/** 拓扑页内嵌 AI 规划助手：一句话需求 -> 方案文本 + 确认保存草案。 */
+async function askDesignAi() {
+  const input = document.getElementById('design-ai-input');
+  const question = (input?.value || '').trim();
+  if (!question) {
+    hud?.toast('先描述一下需求，例如：帮我设计一个两栋楼双核心带分校区的拓扑', 'warn');
+    return;
+  }
+  if (designAiActionId) {
+    hud?.toast('上一份方案还没处理（确认或放弃）', 'warn');
+    return;
+  }
+  const send = document.getElementById('design-ai-send');
+  if (send) send.disabled = true;
+  setDesignAiStatus('AI 正在生成方案（15~40 秒）…');
+  try {
+    const data = await agent.chat(question);
+    const action = (data.actions || []).find((item) => item.type === 'save_topology_draft');
+    const resultEl = document.getElementById('design-ai-result');
+    if (!action) {
+      // 模型没给草案（如纯聊天）：只展示回答
+      if (resultEl) resultEl.setAttribute('hidden', '');
+      setDesignAiStatus(`回答完成（${Math.round((data.elapsedMs || 0) / 1000)} 秒），但没有生成设计草案`);
+      const answerEl = document.getElementById('design-ai-answer');
+      if (answerEl) {
+        answerEl.textContent = data.answer || '（无回答）';
+        resultEl?.removeAttribute('hidden');
+        document.getElementById('design-ai-confirm')?.setAttribute('hidden', '');
+      }
+      return;
+    }
+    designAiActionId = action.id;
+    const answerEl = document.getElementById('design-ai-answer');
+    if (answerEl) answerEl.textContent = data.answer || '';
+    document.getElementById('design-ai-confirm')?.removeAttribute('hidden');
+    resultEl?.removeAttribute('hidden');
+    setDesignAiStatus(`方案已生成（${Math.round((data.elapsedMs || 0) / 1000)} 秒），点下方确认保存`);
+  } catch (error) {
+    setDesignAiStatus(`生成失败：${error?.message || error}`);
+    hud?.toast(`AI 规划失败：${error?.message || error}`, 'error');
+  } finally {
+    if (send) send.disabled = false;
+  }
+}
+
+/** 把当前 NC 采集的实测拓扑反向转成设计稿（现网 -> 可编辑蓝图）。 */
+function importDesignFromLive() {
+  const snapshot = state.snapshot;
+  const devices = snapshot?.devices || [];
+  const hosts = snapshot?.hosts || [];
+  const links = snapshot?.topology?.links || [];
+  if (!devices.length) {
+    hud?.toast('还没有实测拓扑数据（后端未连接或未采集）', 'warn');
+    return;
+  }
+  const nameOfDevice = new Map(devices.map((d) => [d.id, d.hostname || d.id]));
+
+  // 主机名 -> 角色（与配置生成器的校园网家族对齐；NC 控制器排除）
+  const roleOfName = (hostname) => {
+    const name = String(hostname || '');
+    if (/^NC/i.test(name)) return null;
+    if (/^SW-CORE/i.test(name)) return 'core';
+    if (/^RTR-EDGE/i.test(name)) return 'edge';
+    if (/^RTR-ISP/i.test(name)) return 'isp';
+    if (/^RTR-BRANCH/i.test(name)) return 'branch';
+    if (/^RTR-/i.test(name)) return 'edge';
+    if (/^SW-/i.test(name)) return 'access';
+    if (/^SRV-/i.test(name)) return 'server';
+    if (/^AP-/i.test(name)) return 'ap';
+    if (/^PC-/i.test(name)) return 'pc';
+    return 'access';
+  };
+
+  const layerY = { edge: 80, isp: 80, branch: 160, core: 240, access: 400, pc: 520, server: 520, ap: 320 };
+  const counters = {};
+  const designDevices = [];
+  const seenNames = new Set();
+  const addDevice = (hostname, role, ip) => {
+    if (!hostname || role == null || seenNames.has(hostname)) return;
+    seenNames.add(hostname);
+    counters[role] = (counters[role] || 0) + 1;
+    designDevices.push({
+      name: hostname,
+      role,
+      model: '',
+      building_id: null,
+      x: Math.min(60 + (counters[role] - 1) * 130, 940),
+      y: layerY[role] ?? 400,
+      vlans: [],
+      access_vlan: null,
+      ...(ip ? { mgmt_ip: ip } : {}),
+    });
+  };
+  for (const device of devices) {
+    addDevice(nameOfDevice.get(device.id), roleOfName(device.hostname || device.id), device.managementIp || device.management_ip);
+  }
+  const hostNameById = new Map();
+  for (const host of hosts) {
+    const hostname = host.hostname || host.id;
+    hostNameById.set(host.id, hostname);
+    addDevice(hostname, roleOfName(hostname), host.ip);
+  }
+
+  // 链路：设备间用实测拓扑；终端接其接入设备（hosts.connectedDeviceName）
+  const designLinks = [];
+  const seenLink = new Set();
+  const pushLink = (a, b) => {
+    if (!a || !b || a === b || !seenNames.has(a) || !seenNames.has(b)) return;
+    const key = a < b ? `${a}~${b}` : `${b}~${a}`;
+    if (seenLink.has(key)) return;
+    seenLink.add(key);
+    const roleA = roleOfName(a);
+    const roleB = roleOfName(b);
+    const routers = ['edge', 'isp', 'branch'];
+    let type = 'trunk';
+    if ((roleA === 'core' && routers.includes(roleB)) || (roleB === 'core' && routers.includes(roleA))) type = 'routed';
+    if (routers.includes(roleA) && routers.includes(roleB)) type = 'routed';
+    designLinks.push({ source: a, target: b, type });
+  };
+  for (const link of links) {
+    pushLink(nameOfDevice.get(link.source), nameOfDevice.get(link.target));
+  }
+  for (const host of hosts) {
+    pushLink(hostNameById.get(host.id), host.connectedDeviceName || host.connected_device_name);
+  }
+
+  const renamed = designDevices.filter((d) => !/^(PC|SW|SRV|AP|RTR|NC)-/.test(d.name)).length;
+  if (!topologyDesigner.importDesign({
+    buildings: [],
+    devices: designDevices,
+    links: designLinks,
+    vlan_plan: [],
+  })) return;
+  setDesignAiStatus('');
+  hud?.toast(
+    `已从实测拓扑生成设计稿：${designDevices.length} 台设备 / ${designLinks.length} 条链路` +
+    (renamed ? `（${renamed} 台命名不规范已保留原名，保存前请改名）` : '') +
+    '——调整后点「保存草案」',
+  );
 }
 
 async function loadTopologyDesign() {

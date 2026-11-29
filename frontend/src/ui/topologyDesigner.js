@@ -92,6 +92,51 @@ export class TopologyDesigner {
     return JSON.parse(JSON.stringify(this.design));
   }
 
+  /**
+   * 导入设计 JSON（文件 / 分享草案）。轻校验结构合法后灌入画布；
+   * 不自动保存——用户在画布检查调整后自己点「保存草案」。
+   */
+  importDesign(payload) {
+    if (!payload || typeof payload !== 'object') {
+      this.handlers.onError?.('导入失败：文件内容不是 JSON 对象');
+      return false;
+    }
+    const devices = Array.isArray(payload.devices) ? payload.devices : [];
+    const links = Array.isArray(payload.links) ? payload.links : [];
+    if (!devices.length) {
+      this.handlers.onError?.('导入失败：设计里没有任何设备');
+      return false;
+    }
+    const names = new Set();
+    for (const device of devices) {
+      const name = String(device?.name || '');
+      const role = String(device?.role || '');
+      if (!name || !ROLE_META[role]) {
+        this.handlers.onError?.(`导入失败：设备 ${name || '(空)'} 的名字或角色非法`);
+        return false;
+      }
+      if (names.has(name)) {
+        this.handlers.onError?.(`导入失败：设备重名 ${name}`);
+        return false;
+      }
+      names.add(name);
+    }
+    for (const link of links) {
+      if (!names.has(String(link?.source)) || !names.has(String(link?.target))) {
+        this.handlers.onError?.(`导入失败：链路引用了不存在的设备 ${link?.source} - ${link?.target}`);
+        return false;
+      }
+    }
+    this.load({
+      ...payload,
+      devices,
+      links,
+      generated_configs: null,
+      warnings: Array.isArray(payload.warnings) ? payload.warnings : [],
+    }, { sourceLabel: '已导入' });
+    return true;
+  }
+
   markDirty() {
     this.dirty = true;
     this._setStatus(`${this._summary()}（未保存）`);
@@ -465,7 +510,7 @@ export class TopologyDesigner {
       const active = this.selected?.type === 'link' && this.selected.id === id;
       parts.push(
         `<g data-link="${esc(id)}" class="canvas-link ${link.type} ${active ? 'selected' : ''}">` +
-        `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" ${dashed} />` +
+        `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" />` +
         `<text x="${(a.x + b.x) / 2}" y="${(a.y + b.y) / 2 - 6}">${esc(link.type || 'trunk')}</text></g>`,
       );
     }
