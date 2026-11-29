@@ -135,6 +135,17 @@ class Settings:
     notify_on_recovery: bool = True
     # W15：飞书卡片底部的可选链接按钮（如 3D 大屏地址）；空 = 不显示按钮
     notify_link_url: str = ""
+    # 告警 AI 根因摘要（③）：后端通知 worker 调 Agent 服务的 /api/summarize，
+    # 只对 critical 告警生成（控成本/延迟）；失败静默降级为不带 AI 段的卡片
+    notify_ai_summary: bool = True
+    # 等 AI 摘要的上限。通知 worker 是单任务串行的，所以它也是一条 critical 告警
+    # 卡片最多被推迟的时间；超时就发不带 AI 段的卡片。实测大模型一次摘要约 1~2.5 秒，
+    # 默认值给偶发的慢调用留出余量。
+    notify_summary_timeout: float = 8.0
+    agent_base_url: str = "http://127.0.0.1:8100"
+    # Agent 配了 API_TOKEN 时，后端调 /api/summarize 要带同一把令牌
+    # （AGENT_API_TOKEN 单独配置；留空则沿用 API_TOKEN，与 Agent 侧的取值顺序一致）
+    agent_api_token: str = ""
 
     # ---- W10 SNMP 真实设备驱动 ----
     # SNMP_DEVICES='[{"name":"SW-A","ip":"127.0.0.1","community":"public","version":"2c","building":"core"}]'
@@ -230,6 +241,11 @@ class Settings:
                 "NOTIFY_ON_RECOVERY", cls.notify_on_recovery
             ),
             notify_link_url=_env_str("NOTIFY_LINK_URL", cls.notify_link_url),
+            notify_ai_summary=(_env_str("NOTIFY_AI_SUMMARY", "1") or "1").strip().lower()
+            not in ("0", "false", "no", "off"),
+            notify_summary_timeout=_env_float("NOTIFY_SUMMARY_TIMEOUT", cls.notify_summary_timeout),
+            agent_base_url=_env_str("AGENT_BASE_URL", cls.agent_base_url),
+            agent_api_token=_env_str("AGENT_API_TOKEN", "") or _env_str("API_TOKEN", "") or "",
             snmp_devices=_env_json_list("SNMP_DEVICES", []),
             snmp_timeout=_env_float("SNMP_TIMEOUT", cls.snmp_timeout),
             snmp_retries=int(_env_float("SNMP_RETRIES", float(cls.snmp_retries))),

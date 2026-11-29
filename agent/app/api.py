@@ -68,6 +68,7 @@ from app.agent.roles.orchestrator import (
     ProviderUnavailableError,
 )
 from app.agent.routing import ROUTE_RULE_NAMES
+from app.agent.summarizer import summarize_alert
 from app.agent.streaming import stream_chat, streaming_health
 from app.agent.tools import ALL_TOOL_NAMES, DIAGNOSIS_TOOL_NAMES, OpsToolkit
 from app.config import AgentSettings
@@ -285,6 +286,7 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
                 "/api/actions/{id}/cancel (POST)",
                 "/api/eval/scenarios",
                 "/api/eval/report",
+                "/api/summarize (POST, 内部：告警/巡检 AI 摘要)",
             ],
             "docs": "/docs",
         }
@@ -617,6 +619,33 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
         if not deleted:
             raise HTTPException(status_code=404, detail="会话不存在：%s" % conversation_id)
         return {"deleted": True, "conversation_id": conversation_id}
+
+    # ------------------------------------------------------------------ #
+    # AI 摘要（内部服务：告警卡片 / 巡检解读共用；LLM + 模板三级降级）
+    # ------------------------------------------------------------------ #
+    @app.post("/api/summarize", tags=["meta"])
+    def summarize(payload: Dict[str, Any]) -> Dict[str, Any]:
+        """生成运维事件摘要。``kind``: alert（根因 + 建议一句话）。
+
+        永远返回 200 + 摘要（LLM 失败自动降级模板），调用方（后端通知链路）
+        无需处理摘要失败——拿不到再降级为不带 AI 段的卡片。
+        """
+        kind = str(payload.get("kind") or "alert")
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            data = {}
+        if kind != "alert":
+            raise HTTPException(status_code=400, detail="暂只支持 kind=alert")
+        result = summarize_alert(
+            {
+                "alert_type": data.get("alert_type") or data.get("rule"),
+                "title": data.get("title"),
+                "detail": data.get("detail"),
+                "device_id": data.get("device") or data.get("device_id") or data.get("device_name"),
+            },
+            provider=app.state.provider,
+        )
+        return result
 
     # ------------------------------------------------------------------ #
     # Action 确认协议（Agent 不直接执行写操作）

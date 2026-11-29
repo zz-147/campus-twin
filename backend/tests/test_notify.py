@@ -93,6 +93,7 @@ def make_settings(url: str, tmp_path: Path, **overrides) -> Settings:
         notify_dedup_seconds=300.0,
         notify_timeout=2.0,
         notify_retry_delays=(0.01, 0.01),
+        notify_ai_summary=False,  # 本文件用真实本地接收器、不 mock Agent；AI 摘要见 test_notify_ai_summary.py
     )
     defaults.update(overrides)
     return Settings(**defaults)

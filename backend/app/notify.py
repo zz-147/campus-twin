@@ -172,6 +172,11 @@ class NotifyService:
         self.dedup_seconds = float(settings.notify_dedup_seconds)
         self.timeout = float(settings.notify_timeout)
         self.retry_delays = tuple(float(delay) for delay in settings.notify_retry_delays)
+        # AI 根因摘要（critical 告警）：调 Agent 服务 /api/summarize；失败静默降级
+        self.ai_summary_enabled = bool(getattr(settings, "notify_ai_summary", True))
+        self.agent_base_url = str(getattr(settings, "agent_base_url", "http://127.0.0.1:8100") or "").rstrip("/")
+        self.summary_timeout = float(getattr(settings, "notify_summary_timeout", 8.0))
+        self.agent_api_token = str(getattr(settings, "agent_api_token", "") or "").strip()
 
         self._client: Optional[httpx.AsyncClient] = None
         self._queue: Optional[asyncio.Queue] = None
@@ -503,6 +508,7 @@ class NotifyService:
             "detail": str(alert.get("detail") or ""),
             "rule": str(_first_present(alert.get("alert_type"), alert.get("rule"), "-")),
             "alert_id": alert.get("id"),
+            "ai_summary": str(alert.get("ai_summary") or ""),
         }
 
     @staticmethod
@@ -545,6 +551,7 @@ class NotifyService:
     def _payload_for_alert(self, alert: Dict[str, Any], kind: str = PAYLOAD_ALERT) -> Dict[str, Any]:
         """按 ``webhook_type`` 构造告警 payload（feishu 为 interactive 卡片）。"""
         view = self._alert_view(alert)
+        ai_summary = view.get("ai_summary") or ""
         if self.webhook_type == "feishu":
             return self._feishu_card(
                 kind=PAYLOAD_TEST if kind == PAYLOAD_TEST else PAYLOAD_ALERT,
@@ -554,6 +561,7 @@ class NotifyService:
                 rule=view["rule"],
                 time_text=view["beijing_time"],
                 detail=view["detail"],
+                ai_summary=ai_summary,
             )
         if self.webhook_type == "dingtalk":
             return {
@@ -566,6 +574,7 @@ class NotifyService:
                         view["device"],
                         view["time_text"],
                         view["detail"],
+                        ai_summary=ai_summary,
                     ),
                 },
             }
@@ -579,10 +588,11 @@ class NotifyService:
                         view["device"],
                         view["time_text"],
                         view["detail"],
+                        ai_summary=ai_summary,
                     )
                 },
             }
-        return {
+        payload = {
             "title": view["title"],
             "severity": view["severity"],
             "device": view["device"],
@@ -590,6 +600,9 @@ class NotifyService:
             "detail": view["detail"],
             "alert_id": view["alert_id"],
         }
+        if ai_summary:
+            payload["ai_summary"] = ai_summary
+        return payload
 
     def _payload_for_recovery(self, alert: Dict[str, Any]) -> Dict[str, Any]:
         """按 ``webhook_type`` 构造恢复通知 payload（feishu 为绿色恢复卡片）。"""
@@ -642,11 +655,19 @@ class NotifyService:
 
     @staticmethod
     def _markdown_text(
-        title: str, severity: str, device: Any, time_text: Optional[str], detail: str
+        title: str,
+        severity: str,
+        device: Any,
+        time_text: Optional[str],
+        detail: str,
+        ai_summary: str = "",
     ) -> str:
-        return "### {}\n- **级别**: {}\n- **设备**: {}\n- **时间**: {}\n- **详情**: {}".format(
+        text = "### {}\n- **级别**: {}\n- **设备**: {}\n- **时间**: {}\n- **详情**: {}".format(
             title, severity, device, time_text or "-", detail or "-"
         )
+        if ai_summary:
+            text += "\n- **AI 分析**: {}".format(ai_summary)
+        return text
 
     @staticmethod
     def _recovery_markdown(view: Dict[str, Any]) -> str:
@@ -830,6 +851,7 @@ class NotifyService:
         time_text: str,
         detail: str,
         stale_source: bool = False,
+        ai_summary: str = "",
     ) -> Dict[str, Any]:
         """构造飞书 interactive 卡片封装（webhook 自定义机器人消息体）。"""
         if kind == PAYLOAD_RECOVERY:
@@ -841,6 +863,15 @@ class NotifyService:
         elements: List[Dict[str, Any]] = [
             {"tag": "div", "fields": self._card_fields(kind, severity, device, rule, time_text, detail)}
         ]
+        if ai_summary:
+            elements.append(
+                {
+                    "tag": "note",
+                    "elements": [
+                        {"tag": "plain_text", "content": "🤖 AI 分析：{}".format(ai_summary)}
+                    ],
+                }
+            )
         if kind == PAYLOAD_RECOVERY and stale_source:
             elements.append(
                 {
@@ -918,7 +949,54 @@ class NotifyService:
             return self._payload_for_recovery(data)
         return self._payload_for_alert(data, kind=kind)
 
+    async def _fetch_ai_summary(self, alert: Dict[str, Any]) -> None:
+        """给 critical 告警抓 AI 根因摘要（写回 alert["ai_summary"]；失败静默降级）。
+
+        摘要服务不可用、超时或返回非 200 时保持原样，通知主链路照常发出
+        不带 AI 段的卡片。
+        """
+        if not (self.ai_summary_enabled and self.enabled):
+            return
+        if alert.get("ai_summary"):
+            return  # 已生成过：重试投递时复用，不重复调用大模型
+        if str(alert.get("severity") or "").lower() != "critical":
+            return
+        try:
+            # 与 Webhook 共用注入的 transport（单测里一并 mock，不会落到真实服务）；
+            # Agent 在本机，不能走系统代理
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(self.summary_timeout, connect=min(self.summary_timeout, 2.0)),
+                trust_env=False,
+                transport=self._transport,
+                headers={"X-API-Token": self.agent_api_token} if self.agent_api_token else None,
+            ) as client:
+                response = await client.post(
+                    "%s/api/summarize" % self.agent_base_url,
+                    json={"kind": "alert", "data": {
+                        "alert_type": alert.get("alert_type") or alert.get("rule"),
+                        "title": alert.get("title"),
+                        "detail": alert.get("detail"),
+                        "device": alert.get("device_id") or alert.get("device_name"),
+                    }},
+                )
+            if response.status_code != 200:
+                logger.debug("AI 摘要服务返回 %s，降级为无 AI 段卡片", response.status_code)
+                return
+            result = response.json()
+            summary = str(result.get("summary") or "").strip()
+            if summary:
+                alert["ai_summary"] = summary[:200]
+                logger.info("AI 根因摘要已生成（engine=%s）：%.60s",
+                            result.get("engine"), summary)
+        except Exception as exc:  # noqa: BLE001 - 摘要失败绝不影响通知主链路
+            logger.debug("AI 摘要获取失败，降级为无 AI 段卡片：%s", exc)
+
     async def _deliver_with_retries(self, item: Dict[str, Any]) -> bool:
+        # AI 根因摘要只给“告警”卡片生成：恢复、巡检、测试卡片用不上，
+        # 而 worker 是单任务串行的，少调一次就少占一次队列。
+        data = item.get("data")
+        if isinstance(data, dict) and str(item.get("kind") or PAYLOAD_ALERT) == PAYLOAD_ALERT:
+            await self._fetch_ai_summary(data)
         payload = self._payload_for_item(item)
         kind = str(item.get("kind") or PAYLOAD_ALERT)
         self.last_payload = payload

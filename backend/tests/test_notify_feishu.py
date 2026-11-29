@@ -80,6 +80,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         notify_dedup_seconds=300.0,
         notify_timeout=2.0,
         notify_retry_delays=(0.01, 0.01),
+        notify_ai_summary=False,  # 本文件只 mock Webhook；AI 摘要见 test_notify_ai_summary.py
         notify_on_recovery=True,
         notify_link_url="",
     )
