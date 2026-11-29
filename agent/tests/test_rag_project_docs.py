@@ -84,6 +84,19 @@ class TestCorpusExpansion:
             assert any(must_contain in str(h.get("title", "")) + str(h.get("text", ""))
                        for h in hits), f"{query} -> {[h['id'] for h in hits]}"
 
+    def test_pt_error_table_retrievable(self):
+        """PT 命令报错对照表：用户实际踩坑的报错现象必须能检索到。"""
+        for query, must in [
+            ("ip address 报 Invalid input 怎么回事", "Invalid input"),
+            ("为什么粘贴的配置没生效", "静默丢弃"),
+            ("crypto map 配不了", "crypto"),
+            ("整段粘贴配置后面的命令都报错", "enable"),
+        ]:
+            hits = search(query, top_k=3)
+            assert hits, f"无命中：{query}"
+            assert any(must.lower() in str(h.get("text", "")).lower()
+                       or must in str(h.get("title", "")) for h in hits),                 f"{query} -> {[h['title'] for h in hits]}"
+
     def test_no_hit_gate_still_blocks_irrelevant(self):
         """双门槛：弱相关词交集（bm25 过线但 coverage 低）必须仍判 no-hit。"""
         for query in ("学校食堂的 Wi-Fi 密码是多少？", "xyzzy 不存在的问题", "今天天气怎么样"):
