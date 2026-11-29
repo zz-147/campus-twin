@@ -299,9 +299,13 @@
         <section class="page-view" id="view-topology" data-page="topology">
           <div class="page-head">
             <h2>拓扑管理</h2>
+            <div class="view-tabs" id="topology-tabs">
+              <button class="view-tab active" data-topology-tab="live">实测链路</button>
+              <button class="view-tab" data-topology-tab="design">拓扑规划</button>
+            </div>
             <span class="page-sub" id="topology-sub">—</span>
           </div>
-          <div class="page-body">
+          <div class="page-body" id="topology-live-pane">
             <table class="data-table">
               <thead>
                 <tr><th>本端设备</th><th>本端端口</th><th>对端设备</th><th>对端端口</th><th>状态</th></tr>
@@ -309,7 +313,81 @@
               <tbody id="topology-tbody"><tr><td colspan="5" class="table-empty">暂无拓扑数据</td></tr></tbody>
             </table>
           </div>
+          <div class="page-body" id="topology-design-pane" hidden>
+            <div class="designer" id="topology-designer">
+              <div class="designer-toolbar">
+                <div class="designer-chips" id="designer-chips">
+                  <button class="chip active" data-mode="select" title="选择 / 移动">↖ 选择</button>
+                  <button class="chip" data-mode="link" title="点两台设备连线">⇄ 连线</button>
+                  <span class="chip-sep"></span>
+                  <button class="chip" data-role="edge" data-prefix="RTR">出口路由器</button>
+                  <button class="chip" data-role="core" data-prefix="SW">核心交换机</button>
+                  <button class="chip" data-role="access" data-prefix="SW">接入交换机</button>
+                  <button class="chip" data-role="branch" data-prefix="RTR">分校区路由器</button>
+                  <button class="chip" data-role="isp" data-prefix="RTR">ISP</button>
+                  <button class="chip" data-role="pc" data-prefix="PC">PC</button>
+                  <button class="chip" data-role="server" data-prefix="SRV">服务器</button>
+                  <button class="chip" data-role="ap" data-prefix="AP">无线 AP</button>
+                </div>
+                <div class="designer-actions">
+                  <span class="designer-status" id="designer-status">未加载</span>
+                  <button class="btn" id="design-save">保存草案</button>
+                  <button class="btn primary" id="design-generate">生成配置</button>
+                  <button class="btn" id="design-apply">应用到 3D 场景</button>
+                  <button class="btn danger" id="design-clear">清空</button>
+                </div>
+              </div>
+              <div class="designer-main">
+                <div class="designer-canvas-wrap">
+                  <svg id="design-canvas" viewBox="0 0 1000 560" preserveAspectRatio="xMidYMid meet"></svg>
+                  <div class="designer-hint" id="designer-hint">点击上方器件后在画布上放置；「连线」模式点两台设备；拖动可移动。</div>
+                </div>
+                <aside class="designer-side" id="designer-side">
+                  <div id="designer-selection" class="designer-side-block">
+                    <p class="designer-empty">未选中任何元素。<br>点画布中的设备或链路进行编辑。</p>
+                  </div>
+                  <div class="designer-side-block">
+                    <div class="designer-side-head">
+                      <h4>VLAN 计划 <small>（留空则自动按接入交换机分配）</small></h4>
+                      <button class="btn mini" id="design-vlan-add">+ 加一行</button>
+                    </div>
+                    <div id="design-vlan-rows"></div>
+                  </div>
+                  <div class="designer-side-block">
+                    <div class="designer-side-head">
+                      <h4>楼栋</h4>
+                    </div>
+                    <div id="design-building-rows"></div>
+                    <div class="designer-building-add">
+                      <input id="design-building-name" placeholder="楼栋名称" />
+                      <button class="btn mini" id="design-building-add">+ 建楼</button>
+                    </div>
+                  </div>
+                </aside>
+              </div>
+            </div>
+          </div>
         </section>
+
+        <!-- 拓扑配置生成结果弹窗 -->
+        <div class="design-modal" id="design-config-modal" hidden>
+          <div class="design-modal-box">
+            <div class="design-modal-head">
+              <h3>生成的设备配置 <span class="page-sub" id="design-config-sub"></span></h3>
+              <button class="btn mini" id="design-config-close">✕ 关闭</button>
+            </div>
+            <div class="design-modal-warnings" id="design-warnings" hidden></div>
+            <div class="design-modal-body">
+              <div class="design-config-list" id="design-config-list"></div>
+              <pre class="design-config-view" id="design-config-view"></pre>
+            </div>
+            <div class="design-modal-foot">
+              <span class="page-sub">照配置在 PT 里搭建 → NC 自动发现 → 平台确认纳管</span>
+              <button class="btn" id="design-config-copy">复制当前设备</button>
+              <button class="btn primary" id="design-config-download">下载全部</button>
+            </div>
+          </div>
+        </div>
 
         <section class="page-view" id="view-devices" data-page="devices">
           <div class="page-head">

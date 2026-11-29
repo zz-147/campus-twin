@@ -30,6 +30,8 @@ export class PageViews {
     this.el = {
       topologySub: byId('topology-sub'),
       topologyBody: byId('topology-tbody'),
+      livePane: byId('topology-live-pane'),
+      designPane: byId('topology-design-pane'),
       devicesSub: byId('devices-sub'),
       devicesBody: byId('devices-tbody'),
       alertsPageSub: byId('alerts-page-sub'),
@@ -49,9 +51,27 @@ export class PageViews {
       });
     }
     this.el.runInspection?.addEventListener('click', () => this.handlers.onRunInspection?.());
+    // 拓扑管理页签：实测链路（NC 采集表）/ 拓扑规划（画布编辑器）
+    this.topologyTab = 'live';
+    this.topologyTabs = Array.from(root.querySelectorAll('#topology-tabs .view-tab'));
+    for (const tab of this.topologyTabs) {
+      tab.addEventListener('click', () => this.setTopologyTab(tab.dataset.topologyTab));
+    }
     for (const button of this.el.navButtons) {
       button.addEventListener('click', () => this.handlers.onViewChange?.(button.dataset.view));
     }
+  }
+
+  setTopologyTab(name) {
+    this.topologyTab = name === 'design' ? 'design' : 'live';
+    for (const tab of this.topologyTabs) {
+      tab.classList.toggle('active', tab.dataset.topologyTab === this.topologyTab);
+    }
+    const live = this.el.livePane;
+    const design = this.el.designPane;
+    if (live) live.hidden = this.topologyTab !== 'live';
+    if (design) design.hidden = this.topologyTab !== 'design';
+    this.handlers.onTopologyTab?.(this.topologyTab);
   }
 
   setActive(name) {

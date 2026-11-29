@@ -197,6 +197,30 @@ export class AdminClient {
   resetScene() {
     return this._request('/api/scene/reset', { method: 'POST', body: {} });
   }
+
+  // ---- 拓扑搭建助手（设计草案 → 生成配置 → 应用到场景） ----
+  fetchTopologyDesign() {
+    return this._request('/api/topology-design');
+  }
+
+  saveTopologyDesign(design, { source = 'manual' } = {}) {
+    return this._request('/api/topology-design', {
+      method: 'POST',
+      body: { ...(design || {}), source },
+    });
+  }
+
+  generateTopologyConfigs() {
+    return this._request('/api/topology-design/generate', { method: 'POST', body: {} });
+  }
+
+  applyTopologyDesign() {
+    return this._request('/api/topology-design/apply', { method: 'POST', body: {} });
+  }
+
+  clearTopologyDesign() {
+    return this._request('/api/topology-design', { method: 'DELETE' });
+  }
 }
 
 export { API_BASE };

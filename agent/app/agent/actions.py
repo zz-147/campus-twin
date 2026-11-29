@@ -34,6 +34,7 @@ ACTION_TYPES: Tuple[str, ...] = (
     "apply_scene_building",
     "confirm_scene_device",
     "remove_scene_device",
+    "save_topology_draft",
 )
 
 #: 数据治理中真正会删除数据的操作（前端红色高亮）
@@ -57,6 +58,7 @@ ACTION_LABELS: Dict[str, str] = {
     "apply_scene_building": "场景新增楼栋",
     "confirm_scene_device": "确认新设备",
     "remove_scene_device": "移除场景设备",
+    "save_topology_draft": "保存拓扑规划草案",
 }
 
 
@@ -349,6 +351,7 @@ class ActionExecutor:
             "apply_scene_building": self._apply_scene_building,
             "confirm_scene_device": self._confirm_scene_device,
             "remove_scene_device": self._remove_scene_device,
+            "save_topology_draft": self._save_topology_draft,
         }
 
     def execute(
@@ -463,6 +466,24 @@ class ActionExecutor:
             "device_name": name,
             "deleted": result.get("deleted") if isinstance(result, dict) else None,
         }
+
+    # ------------------------------------------------------------------ #
+    # 拓扑搭建助手
+    # ------------------------------------------------------------------ #
+    def _save_topology_draft(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        """把 AI 生成的拓扑设计草案存进后端（POST /api/topology-design）。
+
+        草案只落"设计文档"，不动 3D 场景/真实网络——生效还需用户在拓扑规划页
+        点「生成配置」「应用到场景」，双重人工确认。
+        """
+        design = params.get("design")
+        if not isinstance(design, dict):
+            raise ActionError("invalid_params", "save_topology_draft 缺少 design 对象")
+        payload = dict(design)
+        payload["source"] = "agent"
+        result = self._backend.post("/api/topology-design", payload, operator=operator)
+        version = result.get("version") if isinstance(result, dict) else None
+        return {"backend": result, "version": version}
 
 
 def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:

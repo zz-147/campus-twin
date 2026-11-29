@@ -26,6 +26,8 @@ class RoleContext:
     actions: Optional[ActionStore] = None
     #: W16：配置文档 artifact 存储（onboarding 生成可下载文档）
     artifacts: Optional[ArtifactStore] = None
+    #: 拓扑规划等需要 LLM 的角色可用（None = 未配置/mock，角色自行降级）
+    provider: Optional[Any] = None
 
     def call_tool(
         self, toolkit: OpsToolkit, name: str, arguments: Optional[Dict[str, Any]] = None

@@ -36,6 +36,7 @@ from app.agent.roles.onboarding import OnboardingRole
 from app.agent.roles.recon import ReconRole
 from app.agent.roles.scene import SceneRole
 from app.agent.roles.steward import StewardRole
+from app.agent.roles.topology_plan import TopologyPlanRole
 from app.agent.tools import OpsToolkit
 from app.config import AgentSettings
 
@@ -316,6 +317,7 @@ class Orchestrator:
             "scene": SceneRole(toolkit, conversations),
             "recon": ReconRole(toolkit, conversations),
             "steward": StewardRole(toolkit, conversations),
+            "topology_plan": TopologyPlanRole(toolkit, conversations),
         }
 
     # ------------------------------------------------------------------ #
@@ -464,6 +466,7 @@ class Orchestrator:
                 route=route,
                 actions=self._actions,
                 artifacts=self._artifacts,
+                provider=self._provider,
             )
             if subtask.role == "diagnosis":
                 result = self._run_diagnosis(question, history, ctx)

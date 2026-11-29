@@ -29,6 +29,7 @@ import { fallbackSceneConfig } from './scene/sceneConfig.js';
 import { CampusScene } from './scene/CampusScene.js';
 import { Hud } from './ui/hud.js';
 import { PageViews } from './ui/pageViews.js';
+import { TopologyDesigner } from './ui/topologyDesigner.js';
 import { AiPanel } from './ui/aiPanel.js';
 import { NewDevicesBanner } from './ui/newDevices.js';
 import { PathPanel } from './ui/pathPanel.js';
@@ -65,6 +66,8 @@ let pathPanel = null;
 let obsPanel = null;
 let notifySettings = null;
 let pageViews = null;
+let topologyDesigner = null;
+let designConfigDevice = null;
 
 // --------------------------------------------------------------------------- //
 // 启动
@@ -94,8 +97,16 @@ function boot() {
 
   admin = new AdminClient();
   // 左侧导航 + 整页视图（拓扑/设备/告警中心/巡检；AI 复用右侧信息坞展开）
+  topologyDesigner = new TopologyDesigner({
+    root: document,
+    handlers: { onError: (message) => hud?.toast(message, 'error') },
+  });
+  bindTopologyDesigner();
   pageViews = new PageViews(document, {
     onViewChange: (view) => setView(view),
+    onTopologyTab: (tab) => {
+      if (tab === 'design') loadTopologyDesign();
+    },
     onRunInspection: () => handleInspection(true),
     onAlertAction: (payload) => handleAlertAction(payload),
   });
@@ -138,6 +149,8 @@ function boot() {
     onDataChanged: () => {
       hud?.toast('数据已刷新');
       client?.refresh();
+      // AI 生成的拓扑草案经确认保存后，刷新规划画布（画布页签可见时）
+      if (pageViews?.topologyTab === 'design') loadTopologyDesign();
     },
   });
 
@@ -617,6 +630,142 @@ async function handleInspection(fromPage = false) {
     pageViews?.refreshInspection(admin);
   } catch (error) {
     handleAdminError(error, '巡检');
+  }
+}
+
+// --------------------------------------------------------------------------- //
+// 拓扑搭建助手：画布草案保存 / 生成配置 / 应用到 3D 场景（AI 草案共用同一画布）
+// --------------------------------------------------------------------------- //
+function bindTopologyDesigner() {
+  document.getElementById('design-save')?.addEventListener('click', async () => {
+    try {
+      const result = await admin.saveTopologyDesign(topologyDesigner.getDesign(), { source: 'manual' });
+      hud?.toast(`拓扑草案已保存（v${result?.version ?? '?'}）`);
+      await loadTopologyDesign();
+    } catch (error) {
+      handleAdminError(error, '保存拓扑草案');
+    }
+  });
+
+  document.getElementById('design-generate')?.addEventListener('click', async () => {
+    try {
+      const result = await admin.generateTopologyConfigs();
+      topologyDesigner.load(result?.design, { sourceLabel: '已生成配置' });
+      hud?.toast(`配置生成完成：${Object.keys(result?.design?.generated_configs || {}).length} 台设备`);
+      openDesignConfigModal(result?.design);
+    } catch (error) {
+      handleAdminError(error, '生成配置');
+    }
+  });
+
+  document.getElementById('design-apply')?.addEventListener('click', async () => {
+    try {
+      const result = await admin.applyTopologyDesign();
+      hud?.toast(`已应用到 3D 场景：${result?.applied ?? 0} 台设备（pending，等 NC 发现）`);
+      client?.refresh();
+    } catch (error) {
+      handleAdminError(error, '应用到场景');
+    }
+  });
+
+  document.getElementById('design-clear')?.addEventListener('click', async () => {
+    const confirmed = await confirmDialog({
+      title: '清空拓扑草案',
+      message: '将清空画布上的设计（不影响 3D 场景与真实网络）。继续？',
+      confirmText: '清空',
+      danger: true,
+    });
+    if (!confirmed) return;
+    try {
+      await admin.clearTopologyDesign();
+      await loadTopologyDesign();
+      hud?.toast('拓扑草案已清空');
+    } catch (error) {
+      handleAdminError(error, '清空拓扑草案');
+    }
+  });
+
+  document.getElementById('design-config-close')?.addEventListener('click', () => {
+    document.getElementById('design-config-modal')?.setAttribute('hidden', '');
+  });
+  document.getElementById('design-config-copy')?.addEventListener('click', async () => {
+    const configs = topologyDesigner.configs || {};
+    const text = configs[designConfigDevice];
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      hud?.toast(`已复制 ${designConfigDevice} 的配置`);
+    } catch {
+      hud?.toast('复制失败：请手动选中配置文本复制', 'warn');
+    }
+  });
+  document.getElementById('design-config-download')?.addEventListener('click', () => {
+    const configs = topologyDesigner.configs || {};
+    const names = Object.keys(configs);
+    if (!names.length) return;
+    const text = names
+      .map((name) => `! ================ ${name} ================\n${configs[name]}`)
+      .join('\n\n');
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'topology-configs.txt';
+    link.click();
+    URL.revokeObjectURL(url);
+    hud?.toast(`已下载 ${names.length} 台设备的配置`);
+  });
+}
+
+async function loadTopologyDesign() {
+  if (!topologyDesigner) return;
+  try {
+    const design = await admin.fetchTopologyDesign();
+    topologyDesigner.load(design);
+  } catch (error) {
+    handleAdminError(error, '加载拓扑草案');
+  }
+}
+
+function openDesignConfigModal(design) {
+  const modal = document.getElementById('design-config-modal');
+  const list = document.getElementById('design-config-list');
+  const view = document.getElementById('design-config-view');
+  const warnings = document.getElementById('design-warnings');
+  const configs = design?.generated_configs || {};
+  const names = Object.keys(configs);
+  if (!modal || !list || !names.length) return;
+  const warnList = design?.warnings || [];
+  if (warnings) {
+    if (warnList.length) {
+      warnings.hidden = false;
+      const warnText = warnList.map((w) => `· ${w}`).join('\n');
+      warnings.textContent = `设计提示（不影响生成）:\n${warnText}`;
+    } else {
+      warnings.hidden = true;
+    }
+  }
+  const sub = document.getElementById('design-config-sub');
+  if (sub) sub.textContent = `共 ${names.length} 台设备`;
+  list.innerHTML = names
+    .map((name, index) =>
+      `<button data-config-device="${name}" class="${index === 0 ? 'active' : ''}">${name}</button>`)
+    .join('');
+  list.querySelectorAll('[data-config-device]').forEach((button) => {
+    button.addEventListener('click', () => showDesignConfig(button.dataset.configDevice, configs));
+  });
+  designConfigDevice = names[0];
+  if (view) view.textContent = configs[names[0]] || '';
+  modal.removeAttribute('hidden');
+}
+
+function showDesignConfig(name, configs) {
+  designConfigDevice = name;
+  const view = document.getElementById('design-config-view');
+  if (view) view.textContent = configs[name] || '';
+  const list = document.getElementById('design-config-list');
+  for (const button of list?.querySelectorAll('[data-config-device]') || []) {
+    button.classList.toggle('active', button.dataset.configDevice === name);
   }
 }
 

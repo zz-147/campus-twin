@@ -78,6 +78,7 @@ ROLE_NODES: Tuple[str, ...] = (
     "scene",
     "recon",
     "steward",
+    "topology_plan",
     "path_trace",
     "alert_groups",
     "notify",
@@ -221,6 +222,7 @@ class LangGraphEngine:
                 route=route,
                 actions=self._actions,
                 artifacts=self._artifacts,
+                provider=self._provider,
             )
             try:
                 result = self._run_role(role, question, history, ctx)
@@ -291,7 +293,7 @@ class LangGraphEngine:
                     )
                 result = self._delegate._run_diagnosis(question, history, ctx)
             return self._attach_knowledge(question, role, result)
-        if role in ("onboarding", "scene", "recon", "steward"):
+        if role in ("onboarding", "scene", "recon", "steward", "topology_plan"):
             result = self._delegate._roles[role].run(ctx)
         elif role == "path_trace":
             result = self._delegate._run_path_trace(question, ctx)
@@ -927,7 +929,7 @@ class LangGraphEngine:
             "mode": "multi_agent",
             "engine": "langgraph",
             "graph_version": GRAPH_VERSION,
-            "roles": ["main", "onboarding", "scene", "recon", "steward"],
+            "roles": ["main", "onboarding", "scene", "recon", "steward", "topology_plan"],
             "readonly_capabilities": ["path_trace", "alert_groups", "notify"],
             "provider": provider_info.provider if provider_info else self._settings.provider,
             "model": provider_info.model if provider_info else self._settings.model,
@@ -1027,6 +1029,7 @@ ROLE_LABELS: Dict[str, str] = {
     "scene": "场景构建 Agent",
     "recon": "接入侦察 Agent",
     "steward": "数据治理 Agent",
+    "topology_plan": "拓扑规划",
     "path_trace": "路径追踪",
     "alert_groups": "告警根因分组",
     "notify": "通知状态",

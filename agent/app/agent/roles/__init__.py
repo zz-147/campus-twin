@@ -14,3 +14,4 @@ from app.agent.roles.orchestrator import (  # noqa: F401
 from app.agent.roles.recon import ReconRole  # noqa: F401
 from app.agent.roles.scene import SceneRole  # noqa: F401
 from app.agent.roles.steward import StewardRole  # noqa: F401
+from app.agent.roles.topology_plan import TopologyPlanRole  # noqa: F401

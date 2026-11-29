@@ -50,6 +50,10 @@ _ACCESS_FAIL_WORDS = ("访问不通", "访问不了", "通不通", "怎么访问
 _ALERT_GROUP_WORDS = ("根因", "分组", "聚合", "抑制", "告警组", "根因分析")
 _ALERT_GROUP_QUERY_WORDS = ("有哪些", "哪些", "多少", "几条", "概况", "情况", "状态", "现在", "当前")
 _NOTIFY_WORDS = ("通知", "webhook", "钉钉", "飞书", "企微", "告警推送", "告警通知")
+#: 拓扑规划：动作词 + 对象词同时出现才命中（"查看拓扑/现在拓扑什么样"不会误入）
+_TOPOLOGY_PLAN_ACTIONS = ("设计", "规划", "搭建", "生成", "画", "出个", "出一份", "推荐")
+_TOPOLOGY_PLAN_OBJECTS = ("拓扑", "组网", "校园网", "网络结构", "网络规划")
+
 _RECON_WORDS = ("新设备", "发现新设备", "发现设备", "新接入", "新加的", "新上线",
                 "待确认的新设备", "pending", "加到场景", "加入场景", "加进场景")
 #: W15：场景设备删除（删除/移除/撤销 + 设备/场景/刚加…）
@@ -191,6 +195,17 @@ def _match_notify(text: str) -> Optional[Tuple[str, str, str]]:
     return None
 
 
+def _match_topology_plan(text: str) -> Optional[Tuple[str, str, str]]:
+    has_object = _contains_any(text, _TOPOLOGY_PLAN_OBJECTS)
+    if not has_object:
+        return None
+    if _contains_any(text, _TOPOLOGY_PLAN_ACTIONS):
+        return "topology_plan", "topology_plan_keyword", None
+    if re.search(r"帮我?设计|帮我?规划|帮我?搭", text):
+        return "topology_plan", "topology_plan_keyword", None
+    return None
+
+
 def _match_scene_delete(text: str) -> Optional[Tuple[str, str, str]]:
     if not _contains_any(text, _SCENE_DELETE_VERBS):
         return None
@@ -260,6 +275,7 @@ def _match_mcp_tools(text: str) -> Optional[Tuple[str, str, str]]:
 _MATCHERS = (
     ("mcp_read", _match_mcp_read),
     ("mcp_tools", _match_mcp_tools),
+    ("topology_plan", _match_topology_plan),
     ("write_clear_alerts", _match_write_alerts),
     ("write_silence_alerts", _match_silence_alerts),
     ("write_conversations", _match_write_conversations),
@@ -275,6 +291,7 @@ _MATCHERS = (
 _PLAN_PRIORITY = (
     "mcp_read",
     "mcp_tools",
+    "topology_plan",
     "steward",
     "path_trace",
     "alert_groups",
@@ -288,6 +305,7 @@ _PLAN_PRIORITY = (
 ROUTE_RULE_NAMES: Tuple[str, ...] = tuple(name for name, _ in _MATCHERS)
 
 _OBJECTIVES = {
+    "topology_plan": "根据需求描述生成校园网拓扑设计草案（确认后存入拓扑规划）",
     "mcp_read": "通过 MCP filesystem 读取 configs/docs 文件（只读）",
     "mcp_tools": "列出外部 MCP servers 接入的工具（只读）",
     "steward": "处理数据管理请求（告警 / 会话 / 审计）",
