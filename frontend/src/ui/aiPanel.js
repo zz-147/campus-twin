@@ -995,7 +995,17 @@ export class AiPanel {
               ? '操作已执行成功'
               : '操作已取消'
             : data?.error || '操作失败');
-        resultEl.textContent = `${ok ? '✓' : '✗'} ${message}`;
+        // 执行回读验证：确认执行成功后展示后端状态核验结果（诚实闭环）
+        const verification = mode === 'confirm' ? data?.result?.verification : null;
+        let verificationNote = '';
+        if (verification?.checked) {
+          verificationNote = verification.ok
+            ? '（已回读后端验证 ✓）'
+            : `（⚠ 回读验证未通过：${verification.detail || '状态与预期不符'}）`;
+        } else if (verification?.detail) {
+          verificationNote = `（${verification.detail}）`;
+        }
+        resultEl.textContent = `${ok ? '✓' : '✗'} ${message}${verificationNote}`;
       }
       for (const button of buttons) {
         button.disabled = true;

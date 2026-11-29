@@ -353,6 +353,18 @@ class ActionExecutor:
             "remove_scene_device": self._remove_scene_device,
             "save_topology_draft": self._save_topology_draft,
         }
+        # 执行回读验证：action_type -> verifier(params, result, operator) -> (ok, detail)
+        self._verifiers = {
+            "silence_alert": self._verify_silence_alert,
+            "delete_alert": self._verify_delete_alert,
+            "delete_conversation": self._verify_conversation_gone,
+            "clear_conversations": self._verify_conversation_gone,
+            "apply_scene_device": self._verify_scene_device,
+            "apply_scene_building": self._verify_scene_building,
+            "confirm_scene_device": self._verify_scene_device_confirmed,
+            "remove_scene_device": self._verify_scene_device_removed,
+            "save_topology_draft": self._verify_topology_draft,
+        }
 
     def execute(
         self,
@@ -363,7 +375,110 @@ class ActionExecutor:
         handler = self._handlers.get(action_type)
         if handler is None:
             raise ActionError("invalid_type", "未知 action 类型：%s" % action_type)
-        return handler(params, operator or self._default_operator)
+        result = handler(params, operator or self._default_operator)
+        # 执行回读验证：写接口返回 ok 不代表后端状态真的变了——按类型回读一次
+        # 读接口确认结果，失败不影响已执行的操作（只如实汇报）。
+        result["verification"] = self._verify(action_type, params, result, operator)
+        return result
+
+    # ------------------------------------------------------------------ #
+    # 执行回读验证
+    # ------------------------------------------------------------------ #
+    def _verify(
+        self,
+        action_type: str,
+        params: Dict[str, Any],
+        result: Dict[str, Any],
+        operator: Optional[str],
+    ) -> Dict[str, Any]:
+        try:
+            verifier = self._verifiers.get(action_type)
+            if verifier is None:
+                return {"checked": False, "ok": None,
+                        "detail": "该操作无独立回读验证（以执行响应为准）"}
+            ok, detail = verifier(params, result, operator or self._default_operator)
+            return {"checked": True, "ok": bool(ok), "detail": detail}
+        except Exception as exc:  # noqa: BLE001 - 验证失败不影响已执行的操作
+            return {"checked": False, "ok": None,
+                    "detail": "回读验证查询失败（操作已执行）：{}".format(exc)[:160]}
+
+    def _verify_silence_alert(self, params, result, operator):
+        alert_id = str(params.get("alert_id") or "")
+        payload = self._backend.get("/api/alerts", {"limit": 200, "state": "all"})
+        target = next(
+            (a for a in payload.get("alerts") or [] if str(a.get("id")) == alert_id), None
+        )
+        if target is None:
+            return False, "回读未找到告警 %s" % alert_id
+        ok = target.get("status") == "silenced"
+        return ok, "告警 %s 当前 status=%s" % (alert_id, target.get("status"))
+
+    def _verify_delete_alert(self, params, result, operator):
+        alert_id = str(params.get("alert_id") or "")
+        payload = self._backend.get("/api/alerts", {"limit": 200, "state": "all"})
+        still_there = any(
+            str(a.get("id")) == alert_id for a in payload.get("alerts") or []
+        )
+        return (not still_there,
+                "告警 %s %s" % (alert_id, "仍在列表" if still_there else "已不在列表"))
+
+    def _verify_conversation_gone(self, params, result, operator):
+        conversation_id = str(
+            params.get("conversation_id") or result.get("conversation_id") or ""
+        )
+        if not conversation_id:
+            return True, "无会话 id 需验证"
+        remaining = self._conversations.list()
+        gone = all(str(c.get("id")) != conversation_id for c in remaining)
+        return gone, "会话 %s %s" % (conversation_id, "已删除" if gone else "仍存在")
+
+    def _verify_scene_device(self, params, result, operator):
+        name = str(params.get("device") or {}).get("name") or params.get("device_name") or ""
+        scene = self._backend.get("/api/scene")
+        device = self._find_scene_device(scene, name)
+        if device is None:
+            return False, "场景中未找到设备 %s" % name
+        return True, "设备 %s 在场景中（status=%s）" % (name, device.get("status"))
+
+    def _verify_scene_device_removed(self, params, result, operator):
+        name = str(params.get("device_name") or "")
+        scene = self._backend.get("/api/scene")
+        removed = self._find_scene_device(scene, name) is None
+        return removed, "设备 %s 已从场景移除" % name if removed else "设备 %s 仍在场景中" % name
+
+    def _verify_scene_device_confirmed(self, params, result, operator):
+        name = str(params.get("device_name") or "")
+        scene = self._backend.get("/api/scene")
+        device = self._find_scene_device(scene, name)
+        if device is None:
+            return False, "场景中未找到设备 %s" % name
+        ok = device.get("status") == "confirmed"
+        return ok, "设备 %s status=%s" % (name, device.get("status"))
+
+    def _verify_scene_building(self, params, result, operator):
+        building_id = str(result.get("building_id") or params.get("building", {}).get("id") or "")
+        scene = self._backend.get("/api/scene")
+        exists = any(str(b.get("id")) == building_id for b in scene.get("buildings") or [])
+        return exists, "楼栋 %s %s" % (building_id, "已存在" if exists else "未找到")
+
+    def _verify_topology_draft(self, params, result, operator):
+        payload = self._backend.get("/api/topology-design")
+        expected_version = (result.get("backend") or {}).get("version")
+        ok = bool(payload.get("exists")) and (
+            expected_version is None or int(payload.get("version") or 0) >= int(expected_version)
+        )
+        return ok, "设计草案 v%s（预期 >= v%s），%d 台设备" % (
+            payload.get("version"), expected_version, len(payload.get("devices") or []))
+
+    @staticmethod
+    def _find_scene_device(scene: Dict[str, Any], name: str) -> Optional[Dict[str, Any]]:
+        if not name:
+            return None
+        for building in scene.get("buildings") or []:
+            for device in building.get("devices") or []:
+                if str(device.get("name")) == name:
+                    return device
+        return None
 
     # ------------------------------------------------------------------ #
     # 数据治理

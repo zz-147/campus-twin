@@ -181,6 +181,83 @@ class _RecordingBackend:
         return {}
 
 
+class _StatefulBackend(_RecordingBackend):
+    """带可编程读状态的桩：get 按 path 返回配置的快照。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.get_responses: Dict[str, Any] = {}
+
+    def get(self, path: str, params: Any = None) -> Dict[str, Any]:
+        return self.get_responses.get(path, {})
+
+
+class TestExecutionVerification:
+    """执行回读验证：写接口 ok 之后回读读接口确认状态真的变了。"""
+
+    def test_silence_alert_verified_ok(self, tmp_path: Path):
+        backend = _StatefulBackend()
+        conversations = ConversationStore(tmp_path / "v.db")
+        executor = ActionExecutor(backend, conversations)
+        backend.get_responses["/api/alerts"] = {
+            "alerts": [{"id": 817, "status": "silenced"}]
+        }
+        result = executor.execute("silence_alert", {"alert_id": 817}, "agent")
+        v = result["verification"]
+        assert v["checked"] is True and v["ok"] is True
+        assert "status=silenced" in v["detail"]
+
+    def test_silence_alert_verified_fail(self, tmp_path: Path):
+        backend = _StatefulBackend()
+        executor = ActionExecutor(backend, ConversationStore(tmp_path / "v.db"))
+        backend.get_responses["/api/alerts"] = {
+            "alerts": [{"id": 817, "status": "open"}]  # 后端没真的静默
+        }
+        result = executor.execute("silence_alert", {"alert_id": 817}, "agent")
+        v = result["verification"]
+        assert v["checked"] is True and v["ok"] is False
+
+    def test_topology_draft_verified(self, tmp_path: Path):
+        backend = _StatefulBackend()
+        executor = ActionExecutor(backend, ConversationStore(tmp_path / "v.db"))
+        backend.get_responses["/api/topology-design"] = {
+            "exists": True, "version": 9, "devices": [{"name": "SW-1"}]
+        }
+        design = {"buildings": [], "devices": [{"name": "SW-1", "role": "core"}],
+                  "links": [], "vlan_plan": []}
+        result = executor.execute("save_topology_draft", {"design": design}, "agent")
+        v = result["verification"]
+        assert v["checked"] is True and v["ok"] is True
+        assert "v9" in v["detail"]
+
+    def test_scene_device_removed_verified(self, tmp_path: Path):
+        backend = _StatefulBackend()
+        executor = ActionExecutor(backend, ConversationStore(tmp_path / "v.db"))
+        backend.get_responses["/api/scene"] = {"buildings": [{"id": "b1", "devices": []}]}
+        result = executor.execute(
+            "remove_scene_device", {"device_name": "SW-1"}, "agent"
+        )
+        v = result["verification"]
+        assert v["checked"] is True and v["ok"] is True
+
+    def test_verify_failure_does_not_break_result(self, tmp_path: Path):
+        class _BrokenGetBackend(_StatefulBackend):
+            def get(self, path: str, params: Any = None) -> Dict[str, Any]:
+                raise RuntimeError("读接口挂了")
+
+        backend = _BrokenGetBackend()
+        executor = ActionExecutor(backend, ConversationStore(tmp_path / "v.db"))
+        result = executor.execute("silence_alert", {"alert_id": 1}, "agent")
+        v = result["verification"]
+        assert v["checked"] is False and v["ok"] is None
+        assert "读接口挂了" in v["detail"]
+
+    def test_unknown_type_has_no_verification(self, tmp_path: Path):
+        executor = ActionExecutor(_StatefulBackend(), ConversationStore(tmp_path / "v.db"))
+        with pytest.raises(Exception):
+            executor.execute("no_such_type", {}, "agent")
+
+
 class TestExecutorHandler:
     def test_save_topology_draft_posts_design(self, tmp_path: Path):
         backend = _RecordingBackend()
