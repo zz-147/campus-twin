@@ -116,6 +116,9 @@ class Settings:
     # 定时巡检间隔（秒）：每 N 秒生成一份巡检报告并推送通知；0 = 关闭定时，
     # 仍可 POST /api/inspection/run 手动触发。报告同时缓存在 data/inspection_latest.json。
     inspection_interval_seconds: int = 3600
+    # 巡检报告的 AI 解读（结论 + 风险 + 建议）：生成报告时调 Agent 的 /api/summarize，
+    # 拿不到就不带 ai_summary 字段；Agent 地址、令牌、超时沿用 notify_ai_summary 那几项。
+    inspection_ai_summary: bool = True
 
     # ---- W10 路径追踪 ----
     path_trace_cache_seconds: float = 120.0  # 同 source/dest 缓存 2 分钟
@@ -207,6 +210,9 @@ class Settings:
             ),
             inspection_interval_seconds=int(
                 _env_float("INSPECTION_INTERVAL_SECONDS", cls.inspection_interval_seconds)
+            ),
+            inspection_ai_summary=_env_bool(
+                "INSPECTION_AI_SUMMARY", cls.inspection_ai_summary
             ),
             path_trace_cache_seconds=_env_float(
                 "PATH_TRACE_CACHE_SECONDS", cls.path_trace_cache_seconds

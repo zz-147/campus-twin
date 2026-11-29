@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, Dict, List, Optional
@@ -133,3 +134,176 @@ def _template_summary(rule: str, device: str, detail: str) -> str:
             hint = "结合该设备近期告警与采集状态判断；可用路径追踪和设备详情进一步定位"
     prefix = "{}：".format(device) if device and device != "-" else ""
     return prefix + hint
+
+
+# --------------------------------------------------------------------------- #
+# 巡检解读
+# --------------------------------------------------------------------------- #
+def _num(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def summarize_inspection(
+    report: Dict[str, Any],
+    provider: Optional[Any] = None,
+    kb_top_k: int = 2,
+) -> Dict[str, Any]:
+    """把巡检报告压成一段解读：总体结论 + 风险点 + 建议动作。
+
+    返回 ``{summary, risks, actions, engine, citations, elapsed_ms}``。
+    LLM 路径要求模型回 JSON；解析不了、provider 不可用或超时，都用规则模板
+    （直接从报告里的数字推结论），保证 mock / 离线环境也有可读的解读。
+    """
+    started = time.perf_counter()
+    report = report if isinstance(report, dict) else {}
+    result = _template_inspection(report)
+
+    citations: List[Dict[str, Any]] = []
+    kb_context = ""
+    try:
+        query = "巡检解读 " + " ".join(str(line) for line in (report.get("summary") or []))[:120]
+        hits = kb_search(query, top_k=kb_top_k)
+        for hit in hits:
+            citations.append({
+                "id": str(hit.get("id") or ""),
+                "title": str(hit.get("title") or ""),
+            })
+            kb_context += "\n[%s] %s: %s" % (
+                hit.get("title", ""), hit.get("section", ""),
+                str(hit.get("text", ""))[:220],
+            )
+    except Exception:  # noqa: BLE001 - KB 检索失败不影响模板兜底
+        kb_context = ""
+
+    engine = "template"
+    if provider is not None:
+        try:
+            info = provider.info()
+            if getattr(info, "provider", "") not in ("", "mock"):
+                parsed = _llm_inspection(provider, report, kb_context)
+                if parsed:
+                    result, engine = parsed, "llm"
+        except Exception:  # noqa: BLE001 - LLM 失败降级模板
+            pass
+
+    result.update({
+        "engine": engine,
+        "citations": citations,
+        "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+    })
+    return result
+
+
+def _template_inspection(report: Dict[str, Any]) -> Dict[str, Any]:
+    """规则模板：直接从报告里的数字推出结论、风险和建议（不需要大模型）。"""
+    devices = report.get("devices") or {}
+    hosts = report.get("hosts") or {}
+    alerts = report.get("alerts") or {}
+    collection = report.get("collection") or {}
+
+    total, reachable = _num(devices.get("total")), _num(devices.get("reachable"))
+    unreachable = _num(devices.get("unreachable"))
+    hosts_total, hosts_failed = _num(hosts.get("total")), _num(hosts.get("failed"))
+    hosts_ok = _num(hosts.get("ok"))
+    active, last24h = _num(alerts.get("active")), _num(alerts.get("last24h"))
+    flaps = [item for item in (alerts.get("top_flaps") or []) if isinstance(item, dict)]
+    stale = bool(collection.get("stale"))
+
+    risks: List[str] = []
+    actions: List[str] = []
+    if stale:
+        risks.append("采集数据已过期：NC 当前不可达，报告反映的是最后一次成功快照")
+        actions.append("先确认 Packet Tracer 与 NC 是否在运行、Real World Access 是否在监听")
+    if unreachable:
+        risks.append("{} 台设备不可达".format(unreachable))
+        actions.append("逐台确认不可达设备：先 ping 管理地址，再查上联端口和路由")
+    if hosts_failed:
+        risks.append("{} 台主机 ping 不通".format(hosts_failed))
+        actions.append("到对应接入交换机核对端口状态、access VLAN 与网关连通")
+    if active:
+        risks.append("当前有 {} 条活跃告警".format(active))
+        actions.append("在告警中心按根因分组处理，避免逐条看单点现象")
+    if flaps:
+        risks.append(
+            "有反复出现的抖动告警："
+            + "、".join(str(item.get("dedup_key")) for item in flaps[:3])
+        )
+        actions.append("抖动多来自采集侧的瞬时超时：先确认链路与设备负载，再决定是否调整检测阈值")
+
+    if total == 0 and hosts_total == 0:
+        summary = "没有采集到设备数据，暂时无法判断网络状态。"
+        if not risks:
+            risks.append("报告里没有设备和主机数据")
+            actions.append("确认数据源在线后重新巡检")
+    elif not risks:
+        summary = (
+            "网络运行平稳：设备 {} 台全部在线，主机 {}/{} 可达，没有活跃告警。".format(
+                total, hosts_ok, hosts_total
+            )
+        )
+        actions.append("保持例行巡检；新增设备或变更配置后再手动巡检一次")
+    else:
+        summary = (
+            "设备 {}/{} 在线，主机 {}/{} 可达，活跃告警 {} 条，24 小时新增 {} 条；"
+            "有 {} 个需要关注的问题。".format(
+                reachable, total, hosts_ok, hosts_total, active, last24h, len(risks)
+            )
+        )
+    return {"summary": summary, "risks": risks, "actions": actions}
+
+
+_INSPECTION_SYSTEM = (
+    "你是校园网运维助手。根据巡检报告和知识库要点，只输出一个 JSON 对象，不要输出其他文字："
+    '{"summary": "不超过 80 字的总体结论", "risks": ["需要关注的风险，最多 3 条"], '
+    '"actions": ["建议动作，最多 3 条，与风险一一对应"]}。'
+    "只依据报告里的数字下结论，不要编造报告里没有的设备、告警或命令。"
+)
+
+
+def _llm_inspection(
+    provider: Any, report: Dict[str, Any], kb_context: str
+) -> Optional[Dict[str, Any]]:
+    """LLM 解读巡检报告（要求回 JSON）；拿不到合法结构时返回 None，交给模板。"""
+    compact = json.dumps(report, ensure_ascii=False, default=str)[:1500]
+    message = provider.chat(
+        [
+            {"role": "system", "content": _INSPECTION_SYSTEM},
+            {"role": "user", "content": "巡检报告：{}\n知识库要点：{}".format(
+                compact, kb_context or "（无命中）"
+            )},
+        ],
+        tools=None,
+    )
+    return _parse_inspection_json(str(getattr(message, "content", "") or ""))
+
+
+def _parse_inspection_json(text: str) -> Optional[Dict[str, Any]]:
+    """解析模型返回的 JSON（容忍 ``` 围栏和前后多余文字），并裁剪长度。"""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    summary = str(data.get("summary") or "").strip() if isinstance(data, dict) else ""
+    if not summary:
+        return None
+
+    def lines(key: str) -> List[str]:
+        items = data.get(key)
+        if isinstance(items, str):
+            items = [items]
+        if not isinstance(items, list):
+            return []
+        return [str(item).strip()[:120] for item in items if str(item).strip()][:5]
+
+    return {"summary": summary[:300], "risks": lines("risks"), "actions": lines("actions")}

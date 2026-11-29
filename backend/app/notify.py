@@ -133,6 +133,22 @@ def _first_present(*values: Any) -> Any:
     return None
 
 
+def _inspection_ai_markdown(ai: Any) -> str:
+    """巡检的 AI 解读 -> 卡片 markdown；没有解读时返回空串。"""
+    if not isinstance(ai, dict):
+        return ""
+    summary = str(ai.get("summary") or "").strip()
+    if not summary:
+        return ""
+    lines = ["**🤖 AI 解读**", summary]
+    for label, key in (("风险", "risks"), ("建议", "actions")):
+        items = [str(item).strip() for item in (ai.get(key) or []) if str(item).strip()]
+        if items:
+            lines.append("**{}**".format(label))
+            lines.extend("· {}".format(item) for item in items[:3])
+    return "\n".join(lines)
+
+
 class NotifyService:
     """Webhook 通知服务（单例，由 app lifespan 启动/停止）。"""
 
@@ -720,6 +736,9 @@ class NotifyService:
                 "异常" if collection.get("stale") else "正常", collection.get("polls")
             ),
             "summary": summary or "-",
+            "ai_summary": report.get("ai_summary")
+            if isinstance(report.get("ai_summary"), dict)
+            else None,
         }
 
     def _report_card(self, view: Dict[str, Any]) -> Dict[str, Any]:
@@ -752,6 +771,9 @@ class NotifyService:
             {"tag": "hr"},
             {"tag": "note", "elements": [{"tag": "plain_text", "content": FEISHU_NOTE}]},
         ]
+        ai_text = _inspection_ai_markdown(view.get("ai_summary"))
+        if ai_text:
+            elements.insert(2, {"tag": "div", "text": {"tag": "lark_md", "content": ai_text}})
         if self.link_url:
             elements.append(
                 {
@@ -789,6 +811,9 @@ class NotifyService:
             view["title"], view["devices"], view["hosts"], view["alerts"],
             view["issues"], view["collection"], view["summary"],
         )
+        ai_text = _inspection_ai_markdown(view.get("ai_summary"))
+        if ai_text:
+            markdown += "\n\n" + ai_text.replace("\n", "\n\n")
         if self.webhook_type == "dingtalk":
             return {"msgtype": "markdown", "markdown": {"title": "【巡检】{}".format(view["title"]), "text": markdown}}
         if self.webhook_type == "wecom":

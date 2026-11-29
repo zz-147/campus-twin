@@ -4,7 +4,10 @@
 - 定时：``INSPECTION_INTERVAL_SECONDS``（默认 3600，0 = 关闭定时，仍可
   ``POST /api/inspection/run`` 手动触发）；
 - 产物：最新一份报告缓存在内存并落到 ``data/inspection_latest.json``；
-- 推送：通知开启时按 webhook 类型发巡检卡片（飞书 / 钉钉 / 企微 / generic）。
+- 推送：通知开启时按 webhook 类型发巡检卡片（飞书 / 钉钉 / 企微 / generic）；
+- AI 解读：``INSPECTION_AI_SUMMARY``（默认开）且传入了摘要客户端时，向 Agent 取
+  “结论 + 风险 + 建议”写进报告的 ``ai_summary``，随报告落盘并显示在卡片和巡检页上；
+  拿不到就不带这个字段。
 """
 from __future__ import annotations
 
@@ -15,6 +18,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from app.ai_summary import SummaryClient
+
 logger = logging.getLogger("campus_twin.inspection")
 
 
@@ -23,7 +28,14 @@ class InspectionService:
 
     name = "inspection"
 
-    def __init__(self, store, settings, notify, pipeline) -> None:
+    def __init__(
+        self,
+        store,
+        settings,
+        notify,
+        pipeline,
+        summary_client: Optional[SummaryClient] = None,
+    ) -> None:
         self.store = store
         self.settings = settings
         self.notify = notify
@@ -33,6 +45,11 @@ class InspectionService:
         self.last_error: Optional[str] = None
         self._task: Optional[asyncio.Task] = None
         self._path = Path(settings.db_path).parent / "inspection_latest.json"
+        # AI 解读：生成报告时向 Agent 取“结论 + 风险 + 建议”，拿不到就不带 ai_summary 字段。
+        # 客户端由启动入口显式传入（main.py 用 SummaryClient.from_settings）；不传就不联网，
+        # 所以单测和离线脚本天然不会碰到本机运行中的 Agent。
+        self.ai_summary_enabled = bool(getattr(settings, "inspection_ai_summary", True))
+        self._summary_client = summary_client
 
     # ------------------------------------------------------------------ #
     # 生命周期
@@ -171,6 +188,10 @@ class InspectionService:
     async def run_once(self, trigger: str = "manual") -> Dict[str, Any]:
         """生成一份报告：落盘 + 推送通知 + 缓存。"""
         report = self.build_report(trigger)
+        if self.ai_summary_enabled and self._summary_client is not None:
+            ai_summary = await self._fetch_ai_summary(report)
+            if ai_summary:
+                report["ai_summary"] = ai_summary
         self.run_count += 1
         self.latest = report
         self.last_error = None
@@ -196,6 +217,35 @@ class InspectionService:
             report["alerts"]["last24h"],
         )
         return report
+
+    async def _fetch_ai_summary(self, report: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """向 Agent 取这份报告的 AI 解读；拿不到返回 None（巡检主链路不受影响）。"""
+        assert self._summary_client is not None
+        result = await self._summary_client.fetch("inspection", report)
+        if not result:
+            return None
+
+        def lines(key: str) -> list:
+            items = result.get(key)
+            if isinstance(items, str):
+                items = [items]
+            if not isinstance(items, list):
+                return []
+            return [str(item).strip()[:120] for item in items if str(item).strip()][:5]
+
+        logger.info(
+            "巡检 AI 解读已生成（engine=%s，%.0f ms）：%s",
+            result.get("engine"),
+            float(result.get("elapsed_ms") or 0),
+            str(result["summary"])[:60],
+        )
+        return {
+            "summary": str(result["summary"]).strip()[:300],
+            "risks": lines("risks"),
+            "actions": lines("actions"),
+            "engine": str(result.get("engine") or "template"),
+            "generated_at": time.time(),
+        }
 
     # ------------------------------------------------------------------ #
     # 持久化

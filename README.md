@@ -188,7 +188,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 |---|---|
 | RAG 语料 | 56 篇文档 → **107 chunk**（3 种 chunking：fixed 94 / section 107 / semantic 123） |
 | RAG 评测 | 48 query（6 类），最佳 semantic：BM25 recall@5 1.0 / hybrid MRR **0.877** / hybrid+rerank faithfulness **0.660** / 可溯源 1.000 |
-| Agent 可靠性 | 346 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
+| Agent 可靠性 | 360 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
 | 断点恢复 | 图在 interrupt 暂停 → 进程退出 → 同 conversation_id 恢复 → 确认执行（不同 PID，总 4308ms） |
 | 可观测性 | `trace_events` 表 + `/api/traces`、`/api/traces/{id}`、`/api/metrics/agent`、`/api/rag/report`；前端「可观测性」页签 |
 | 部署/CI | WSL2 Docker 28.1.1 + Compose v2.35.1：`compose config` PASS、hello-world 运行成功；**GitHub Actions 6 job 全绿** |
@@ -205,7 +205,8 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 | 飞书通知升级 | 富卡片（critical 红 / warning 橙 / info 蓝 / 恢复绿，含字段区/备注/可选「打开 3D 大屏」按钮）；恢复通知（`NOTIFY_ON_RECOVERY`，含 clear_reason，批量合并防刷屏）；`POST /api/notify/config` 运行时配置 + 持久化（`backend/data/notify_config.json`，不入库）；前端「告警通知」齿轮设置对话框（回填/保存并测试/仅测试/404 降级） |
 | 设备配置文档（W17） | 加设备时自动生成 Markdown 配置文档（设备信息/端口连线表/完整 Cisco IOS CLI/验证命令/撤销命令；PC 给 PT GUI 步骤）；`GET /api/artifacts/{id}` 下载 .md/.txt（RFC5987 文件名、404 处理）；前端「📄 下载配置文档」按钮 + CLI 代码块「复制」；历史会话可恢复 |
 | 告警 AI 根因摘要 | critical 告警卡片附带「🤖 AI 分析」：通知 worker 在发送前调 Agent `POST /api/summarize`（大模型 + 知识库命中 → 按告警类型的模板兜底，mock/离线环境也有产出）；只对“告警”卡片生成，恢复/巡检/测试卡片不调；`NOTIFY_AI_SUMMARY=0` 关闭，`NOTIFY_SUMMARY_TIMEOUT`（默认 8 秒）超时即发不带 AI 段的卡片；Agent 配了令牌时后端用 `AGENT_API_TOKEN`（回退 `API_TOKEN`）携带 |
-| 测试 | 后端 **296 tests**、Agent **346 tests**、MCP 40、前端构建 33 modules（gzip JS 216.53 kB）；38 场景评测 100%、动作 15/15、自动执行违规 0 |
+| 智能巡检 + AI 解读 | 定时（`INSPECTION_INTERVAL_SECONDS`，默认 3600）或手动（`POST /api/inspection/run`）聚合设备 / 主机 / 告警 / 采集状态生成巡检报告并推送卡片；报告附「AI 解读」（总体结论 + 风险 + 建议动作）：后端调 Agent `POST /api/summarize`（kind=inspection，大模型回 JSON → 解析不了用规则模板兜底），写进报告的 `ai_summary` 并随报告落盘，飞书 / 钉钉 / 企微巡检卡片和大屏「巡检报告」页都会显示；`INSPECTION_AI_SUMMARY=0` 关闭，Agent 不可用时报告照常生成 |
+| 测试 | 后端 **316 tests**、Agent **360 tests**、MCP 40、前端构建 33 modules（gzip JS 216.78 kB）；38 场景评测 100%、动作 15/15、自动执行违规 0 |
 | 实测 | 真实飞书群收到红/绿卡片（status 返回 masked URL、sent/failed 计数）；PT 故障注入 5 秒内出告警；设备添加 → PC-JX4 → 说「删掉刚加的」→ 确认卡片 → 删除成功 |
 
 飞书接入步骤见 [docs/飞书接入说明.md](docs/飞书接入说明.md)。
@@ -216,8 +217,8 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 campus-twin/
 ├─ .github/workflows/ci.yml  GitHub Actions 6 job 离线 CI（backend/agent/mcp/feishu/frontend）
 ├─ docker-compose.yml  Docker Compose 一键启动（4 服务，⚠️ 本机未实测）
-├─ backend/          采集+检测服务（FastAPI :8000，296 tests）
-├─ agent/            AI 运维 Agent（FastAPI :8100，346 tests，38 场景评测）
+├─ backend/          采集+检测服务（FastAPI :8000，316 tests）
+├─ agent/            AI 运维 Agent（FastAPI :8100，360 tests，38 场景评测）
 ├─ mcp_server/       对外 MCP Server（stdio，10 tools/4 resources/3 prompts）
 ├─ mcp_bridge/       MCP Client 桥（filesystem/memory → Agent，:8200）
 ├─ feishu-bot/      飞书机器人（长连接双向接入，Node.js，无需公网）

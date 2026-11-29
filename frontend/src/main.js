@@ -624,9 +624,11 @@ async function handleInspection(fromPage = false) {
     const result = await admin.runInspection();
     const report = result?.report || {};
     const lines = report.summary || [];
+    const aiSummary = report.ai_summary?.summary || '';
     if (!fromPage) {
       hud.toast(`巡检完成：${lines[0] || '报告已生成'}`, 'info');
-      for (const line of lines.slice(1, 4)) hud.toast(line);
+      if (aiSummary) hud.toast(`🤖 AI 解读：${aiSummary}`);
+      for (const line of (aiSummary ? lines.slice(1, 2) : lines.slice(1, 4))) hud.toast(line);
     }
     pageViews?.refreshInspection(admin);
   } catch (error) {

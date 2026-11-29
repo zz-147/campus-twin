@@ -207,6 +207,18 @@ export class PageViews {
       const flaps = (alerts.top_flaps || [])
         .map((item) => `${esc(item.dedup_key)} ×${item.count}`)
         .join('、');
+      const ai = report.ai_summary || {};
+      const aiList = (items) => (Array.isArray(items) && items.length
+        ? `<ul>${items.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`
+        : '');
+      // AI 解读：后端生成报告时向 Agent 取的“结论 + 风险 + 建议”；没有这段就不渲染
+      const aiBlock = ai.summary ? `
+        <div class="inspection-ai">
+          <div class="inspection-ai-head">🤖 AI 解读<span class="inspection-ai-engine">${ai.engine === 'llm' ? '大模型' : '规则模板'}</span></div>
+          <div class="inspection-ai-text">${esc(ai.summary)}</div>
+          ${(ai.risks || []).length ? `<div class="inspection-ai-label">风险</div>${aiList(ai.risks)}` : ''}
+          ${(ai.actions || []).length ? `<div class="inspection-ai-label">建议</div>${aiList(ai.actions)}` : ''}
+        </div>` : '';
       body.innerHTML = `
         <div class="page-head" style="margin:0 0 8px">
           <span class="page-sub">生成于 ${esc(generated)} · ${report.trigger === 'manual' ? '手动触发' : '定时巡检'}</span>
@@ -223,7 +235,8 @@ export class PageViews {
         </table>
         <div class="inspection-summary">
           ${(report.summary || []).map((line) => `<div>· ${esc(line)}</div>`).join('')}
-        </div>`;
+        </div>
+        ${aiBlock}`;
     } catch (error) {
       body.innerHTML = `<div class="table-empty">巡检报告加载失败：${esc(error?.message || error)}</div>`;
     }

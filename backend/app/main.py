@@ -47,6 +47,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app import __version__
+from app.ai_summary import SummaryClient
 from app.alert_groups import build_alert_groups
 from app.collectors.simulator import SimulatorDriver
 from app.config import BACKEND_DIR, Settings
@@ -398,7 +399,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         app.state.pipeline = pipeline
         await pipeline.start()
         # 智能巡检：定时生成巡检报告并推送通知（INSPECTION_INTERVAL_SECONDS，0 = 只手动）
-        inspection = InspectionService(store, settings, notify, pipeline)
+        # 摘要客户端在这里显式创建：Agent 地址 / 令牌 / 超时与告警卡片的 AI 摘要共用同一组配置
+        inspection = InspectionService(
+            store, settings, notify, pipeline,
+            summary_client=SummaryClient.from_settings(settings),
+        )
         app.state.inspection = inspection
         await inspection.start()
         try:
