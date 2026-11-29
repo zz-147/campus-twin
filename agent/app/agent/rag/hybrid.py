@@ -18,6 +18,14 @@ from app.agent.rag.vector_store import HashEmbedder, InMemoryVectorStore
 
 #: 运行时 no-hit 门槛（与 retriever.MIN_SCORE 对齐）
 DEFAULT_MIN_BM25_SCORE = 10.0
+#: 查询词覆盖率门槛：语料扩到仓库文档规模后，弱相关词交集（bm25 10~28）也会过线，
+#: 需要同时满足词覆盖。实测（2026-11-29，407 chunk）：有效查询正文覆盖 ≥0.5
+#: 或标题覆盖 ≥0.3；无关查询两者都达不到（正文 ≤0.44 且标题 0）。
+DEFAULT_MIN_COVERAGE = 0.5
+DEFAULT_MIN_TITLE_COVERAGE = 0.3
+#: 强词法匹配通道：诊断型查询（带设备名/楼栋名等专名）的正确块覆盖率可能只有
+#: 0.34~0.46（查询词多、块短），但 bm25 ≥40；无关查询最高 28.6。三通道取或。
+DEFAULT_MIN_STRONG_BM25 = 40.0
 
 #: RRF 常数
 RRF_K = 60
@@ -88,6 +96,7 @@ def rerank(
         hit["rerank_score"] = round(float(score), 6)
         hit["score"] = round(float(score), 6)
         hit["coverage"] = round(float(coverage), 6)
+        hit["title_coverage"] = round(float(title_coverage), 6)
         reranked.append(hit)
     reranked.sort(
         key=lambda item: (
@@ -109,12 +118,18 @@ class HybridSearcher:
         chunks: Sequence[Dict[str, Any]],
         dim: int = 384,
         min_bm25_score: float = DEFAULT_MIN_BM25_SCORE,
+        min_coverage: float = DEFAULT_MIN_COVERAGE,
+        min_title_coverage: float = DEFAULT_MIN_TITLE_COVERAGE,
+        min_strong_bm25: float = DEFAULT_MIN_STRONG_BM25,
     ) -> None:
         self.chunks = [dict(chunk) for chunk in chunks]
         self.chunks_by_id = {str(chunk.get("id")): chunk for chunk in self.chunks}
         self.bm25 = BM25LiteIndex(self.chunks)
         self.store = InMemoryVectorStore(HashEmbedder(dim), self.chunks)
         self.min_bm25_score = float(min_bm25_score)
+        self.min_coverage = float(min_coverage)
+        self.min_title_coverage = float(min_title_coverage)
+        self.min_strong_bm25 = float(min_strong_bm25)
 
     def _bm25_hits(self, query: str, candidate_k: int) -> List[Dict[str, Any]]:
         hits = self.bm25.search(query, top_k=candidate_k, min_score=0.0)
@@ -167,11 +182,31 @@ class HybridSearcher:
                     hit["score"] = hit.get("hybrid_score")
         if filter_min_bm25:
             bm25_by_id = {str(hit.get("id")): float(hit.get("bm25_score") or 0.0) for hit in bm25_hits}
-            filtered = [
-                hit
-                for hit in hits
-                if bm25_by_id.get(str(hit.get("id")), 0.0) >= self.min_bm25_score
-            ]
+            filtered: List[Dict[str, Any]] = []
+            for hit in hits:
+                if float(bm25_by_id.get(str(hit.get("id")), 0.0)) < self.min_bm25_score:
+                    continue
+                # 双通道词覆盖门槛：正文覆盖（查询词确实大量出现在该块）或
+                # 标题覆盖（关键主题词命中标题）。单看正文会误杀"词不在块里
+                # 字面出现、但主题正确"的查询（如"几台核心"→能力边界块 0.35）；
+                # 单看 bm25 在语料扩到仓库文档规模后会被弱相关词交集穿透。
+                chunk = self.chunks_by_id.get(str(hit.get("id")))
+                if chunk is None:
+                    filtered.append(hit)
+                    continue
+                body = "%s %s %s" % (
+                    chunk.get("title") or "", chunk.get("section") or "", chunk.get("text") or "",
+                )
+                body_cov = _coverage(query, body)
+                title_cov = _coverage(query, str(chunk.get("title") or ""))
+                hit.setdefault("coverage", round(float(body_cov), 6))
+                hit.setdefault("title_coverage", round(float(title_cov), 6))
+                if (
+                    body_cov >= self.min_coverage
+                    or title_cov >= self.min_title_coverage
+                    or float(bm25_by_id.get(str(hit.get("id")), 0.0)) >= self.min_strong_bm25
+                ):
+                    filtered.append(hit)
             hits = filtered
         for index, hit in enumerate(hits[:top_k], start=1):
             hit["rank"] = index

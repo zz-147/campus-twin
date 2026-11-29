@@ -44,6 +44,8 @@ class TestRouting:
         "查看当前拓扑",
         "现在拓扑是什么样的",
         "拓扑里有多少条链路",
+        "怎么把拓扑导入画布",
+        "如何导出拓扑设计",
     ])
     def test_query_questions_do_not_route(self, question):
         decision = route_question(question)

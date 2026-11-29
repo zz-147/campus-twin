@@ -199,6 +199,9 @@ def _match_topology_plan(text: str) -> Optional[Tuple[str, str, str]]:
     has_object = _contains_any(text, _TOPOLOGY_PLAN_OBJECTS)
     if not has_object:
         return None
+    # 疑问句是知识问答（"怎么把拓扑导入画布？"问的是操作方法，不是要设计方案）
+    if _contains_any(text, ("怎么", "如何", "什么是", "为什么", "吗")):
+        return None
     if _contains_any(text, _TOPOLOGY_PLAN_ACTIONS):
         return "topology_plan", "topology_plan_keyword", None
     if re.search(r"帮我?设计|帮我?规划|帮我?搭", text):

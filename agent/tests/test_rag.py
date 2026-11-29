@@ -78,7 +78,13 @@ def test_search_relevance_ordering_and_topk() -> None:
     assert scores == sorted(scores, reverse=True)
     assert hits[0]["title"].startswith("2960 接入交换机上联核心配置")
     assert search("NC 告警为什么清除慢？", top_k=3)[0]["id"] == "K-CONSTRAINT-NC-LAG"
-    assert search("PC-JX1 到服务器 Server-1 的路径怎么走？", top_k=3)[0]["id"] == "K-TOPO-DEVICES"
+    # 语料扩到仓库文档后，路径问题的 top 命中可能是拓扑设备表或 W10 路径追踪
+    # 设计文档（两者都贴题）；断言 top3 里出现路径追踪相关块即可
+    path_hits = search("PC-JX1 到服务器 Server-1 的路径怎么走？", top_k=3)
+    assert any(
+        hit["id"] == "K-TOPO-DEVICES" or "路径追踪" in str(hit.get("title", ""))
+        for hit in path_hits
+    ), [hit["id"] for hit in path_hits]
 
 
 def test_search_no_hit_returns_empty() -> None:
