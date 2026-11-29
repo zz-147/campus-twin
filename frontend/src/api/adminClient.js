@@ -142,6 +142,17 @@ export class AdminClient {
     });
   }
 
+  // ---- 智能巡检 ----
+  /** 立即巡检：后端生成报告、落盘并推送通知 */
+  runInspection() {
+    return this._request('/api/inspection/run', { method: 'POST', body: {}, timeoutMs: 15000 });
+  }
+
+  /** 最近一份巡检报告（启动时从 data/inspection_latest.json 恢复） */
+  inspectionLatest() {
+    return this._request('/api/inspection');
+  }
+
   // ---- W10：路径追踪 / 告警根因分组 / Webhook 通知 ----
   /** NC flow-analysis 可能要轮询 30s，前端超时放宽到 40s */
   pathTrace(sourceIp, destIp, { timeoutMs = 40000 } = {}) {

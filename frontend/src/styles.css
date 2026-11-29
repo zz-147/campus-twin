@@ -1821,6 +1821,40 @@ body {
   cursor: not-allowed;
 }
 
+/* 最近 24 小时告警趋势（告警面板里的迷你曲线，数据就绪后展开） */
+.alert-trend {
+  position: relative;
+  margin: 6px 0 2px;
+  height: 46px;
+  border: 1px solid rgba(120, 200, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(10, 26, 46, 0.55);
+  overflow: hidden;
+}
+
+.alert-trend svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.alert-trend-line {
+  stroke: #5fe0ff;
+}
+
+.alert-trend-area {
+  fill: rgba(95, 224, 255, 0.12);
+}
+
+.alert-trend-label {
+  position: absolute;
+  top: 3px;
+  right: 8px;
+  font-size: 9px;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
 .alert-actions {
   display: flex;
   gap: 6px;
@@ -3785,4 +3819,521 @@ body {
   .notify-actions {
     flex-wrap: wrap;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* 左侧导航 + 整页视图（数据大屏 / 拓扑 / 设备 / 告警中心 / 巡检 / AI）      */
+/* ------------------------------------------------------------------ */
+:root {
+  --nav-w: 88px;
+}
+
+body.has-nav {
+  --nav-w: 88px;
+}
+
+#scene-root {
+  left: var(--nav-w);
+}
+
+.topbar {
+  left: var(--nav-w);
+}
+
+.alerts-panel {
+  left: calc(var(--nav-w) + 18px);
+}
+
+.side-nav {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--nav-w);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 84px 8px 14px;
+  background: linear-gradient(180deg, rgba(5, 14, 28, 0.97), rgba(3, 9, 18, 0.94));
+  border-right: 1px solid var(--panel-border);
+  z-index: 45;
+}
+
+.nav-btn {
+  padding: 10px 6px;
+  border: 1px solid rgba(120, 200, 255, 0.16);
+  border-radius: 10px;
+  background: rgba(10, 26, 46, 0.6);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  text-align: center;
+}
+
+.nav-btn:hover {
+  color: #cfe8ff;
+  border-color: rgba(120, 200, 255, 0.4);
+}
+
+.nav-btn.active {
+  color: #5fe0ff;
+  border-color: rgba(95, 224, 255, 0.55);
+  background: rgba(95, 224, 255, 0.1);
+}
+
+/* 非“数据大屏”视图：隐藏大屏专属浮层 */
+body:not([data-view="dashboard"]) .alerts-panel,
+body:not([data-view="dashboard"]) .right-dock {
+  display: none;
+}
+
+body:not([data-view="dashboard"]) #scene-root,
+body:not([data-view="dashboard"]) .vignette {
+  visibility: hidden;
+}
+
+/* AI 运维视图：右侧信息坞展开为整页，只保留 AI 页签 */
+body[data-view="ai"] .right-dock {
+  display: flex;
+  left: calc(var(--nav-w) + 14px);
+  right: 14px;
+  top: 92px;
+  bottom: 14px;
+  width: auto;
+}
+
+body[data-view="ai"] .dock-tab:not([data-tab="ai"]) {
+  display: none;
+}
+
+/* AI 页签保留在信息坞里：放大/还原的入口在 AI 页签内部，隐藏会导致放大后无法还原 */
+.dock-tab[data-tab="ai"] {
+  display: flex;
+}
+
+/* 整页视图容器 */
+.page-view {
+  position: absolute;
+  left: calc(var(--nav-w) + 12px);
+  right: 12px;
+  top: 92px;
+  bottom: 14px;
+  display: none;
+  flex-direction: column;
+  padding: 14px 18px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  overflow: auto;
+  z-index: 42;
+}
+
+.page-view.active {
+  display: flex;
+}
+
+.page-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 12px;
+}
+
+.page-head h2 {
+  margin: 0;
+  font-size: 17px;
+  color: #dbeeff;
+}
+
+.page-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.page-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.data-table th,
+.data-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid rgba(120, 200, 255, 0.1);
+}
+
+.data-table th {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+}
+
+.data-table td {
+  color: #d7e8f7;
+}
+
+.table-empty {
+  color: var(--muted);
+  padding: 14px 10px;
+}
+
+.badge-cell {
+  font-size: 11px;
+}
+
+.badge-cell.ok {
+  color: #38e08a;
+}
+
+.badge-cell.bad {
+  color: #ff5266;
+}
+
+.page-toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.page-filter {
+  padding: 3px 10px;
+  border: 1px solid rgba(120, 200, 255, 0.2);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.page-filter.active {
+  color: #5fe0ff;
+  border-color: rgba(95, 224, 255, 0.5);
+  background: rgba(95, 224, 255, 0.08);
+}
+
+.page-alert-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.page-alert-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid rgba(120, 200, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(10, 26, 46, 0.5);
+}
+
+.page-alert-sev {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--muted);
+}
+
+.page-alert-sev.critical {
+  color: #ff5266;
+  border-color: rgba(255, 82, 102, 0.4);
+}
+
+.page-alert-sev.warning {
+  color: #ffcf7a;
+  border-color: rgba(255, 207, 122, 0.4);
+}
+
+.page-alert-sev.info {
+  color: #5fe0ff;
+}
+
+.page-alert-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.page-alert-main strong {
+  font-size: 12px;
+  color: #dbeeff;
+}
+
+.page-alert-main small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.inspection-summary {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #d7e8f7;
+}
+
+/* 侧边栏图标化：线性 SVG 图标 + 选中态高亮条 + 悬停过渡 */
+.nav-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  position: relative;
+  padding: 10px 4px 9px;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+
+.nav-btn svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.nav-btn span {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+}
+
+.nav-btn.active::before {
+  content: '';
+  position: absolute;
+  left: -9px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 60%;
+  border-radius: 2px;
+  background: #5fe0ff;
+  box-shadow: 0 0 8px rgba(95, 224, 255, 0.8);
+}
+
+/* 整页表格与告警行的细节 */
+.data-table tbody tr {
+  transition: background 0.12s;
+}
+
+.data-table tbody tr:hover {
+  background: rgba(95, 224, 255, 0.05);
+}
+
+.page-alert-item {
+  border-left: 3px solid rgba(120, 200, 255, 0.25);
+}
+
+.page-alert-item:has(.page-alert-sev.critical) {
+  border-left-color: rgba(255, 82, 102, 0.55);
+}
+
+.page-alert-item:has(.page-alert-sev.warning) {
+  border-left-color: rgba(255, 207, 122, 0.55);
+}
+
+.page-view::before {
+  content: '';
+  display: block;
+  height: 2px;
+  margin: -14px -18px 12px;
+  border-radius: 12px 12px 0 0;
+  background: linear-gradient(90deg, rgba(95, 224, 255, 0.55), rgba(95, 224, 255, 0.05));
+}
+
+/* GitHub 高星运维面板（Grafana / Adminator）与 NOC 大屏的通用模式 */
+.nav-group {
+  margin: 4px 2px 2px;
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  color: rgba(130, 154, 181, 0.75);
+  text-align: center;
+}
+
+.nav-btn.active {
+  box-shadow: inset 3px 0 0 #5fe0ff;
+}
+
+.stat-value {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+.page-view.active {
+  animation: page-fade-in 0.18s ease-out;
+}
+
+@keyframes page-fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.badge-cell::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.badge-cell:not(.ok):not(.bad)::before {
+  background: var(--muted);
+  box-shadow: none;
+}
+
+/* 信息坞拖动把手 + 告警面板拖动光标 */
+.dock-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 10px;
+  margin: -2px 0 6px;
+  border-radius: 6px;
+  color: rgba(130, 154, 181, 0.7);
+  background: rgba(120, 200, 255, 0.05);
+  font-size: 10px;
+  letter-spacing: 4px;
+  cursor: grab;
+  user-select: none;
+}
+
+.dock-grip:hover {
+  background: rgba(120, 200, 255, 0.12);
+  color: #5fe0ff;
+}
+
+.dock-grip.dragging,
+.panel-head.dragging {
+  cursor: grabbing;
+}
+
+.panel-head {
+  cursor: grab;
+}
+
+.panel-head.dragging {
+  cursor: grabbing;
+}
+
+body.panel-dragging {
+  user-select: none;
+}
+
+body.panel-dragging #scene-root canvas {
+  pointer-events: none;
+}
+
+/* 内联趋势曲线加大 */
+.alert-trend {
+  height: 108px;
+}
+
+.alert-trend .trend-line {
+  stroke: #5fe0ff;
+}
+
+/* 24h 趋势大图浮层 */
+#trend-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 8, 16, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+#trend-overlay.hidden {
+  display: none;
+}
+
+.trend-box {
+  width: min(920px, 92vw);
+  background: rgba(7, 18, 33, 0.96);
+  border: 1px solid rgba(95, 224, 255, 0.35);
+  border-radius: 14px;
+  padding: 14px 18px 12px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6);
+}
+
+.trend-head {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+
+.trend-head strong {
+  color: #dbeeff;
+  font-size: 14px;
+}
+
+.trend-head span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.trend-close {
+  margin-left: auto;
+  padding: 3px 10px;
+  border: 1px solid rgba(255, 82, 102, 0.4);
+  border-radius: 8px;
+  background: rgba(255, 82, 102, 0.08);
+  color: #ff8a9a;
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.trend-close:hover {
+  background: rgba(255, 82, 102, 0.16);
+}
+
+.trend-box svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.trend-line.big {
+  stroke: #5fe0ff;
+  filter: drop-shadow(0 0 4px rgba(95, 224, 255, 0.5));
+}
+
+.trend-grid {
+  stroke: rgba(120, 200, 255, 0.12);
+}
+
+.trend-axis {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.trend-note {
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--muted);
 }

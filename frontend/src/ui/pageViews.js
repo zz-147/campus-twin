@@ -1,0 +1,211 @@
+/**
+ * 左侧导航切换出的整页视图：拓扑管理 / 设备管理 / 告警中心 / 巡检报告。
+ *
+ * - 视图切换由 main.js 通过 setActive(name) + body[data-view] 的 CSS 完成；
+ *   AI 运维视图复用右侧信息坞展开为整页（main.js 里 hud.switchTab('ai')）。
+ * - 数据都来自快照（snapshot.devices / topology / alerts）与 admin 客户端（巡检、
+ *   告警操作），只在对应视图激活时刷新，避免后台无谓渲染。
+ */
+import { STATUS_META } from '../api/normalize.js';
+
+const esc = (value) =>
+  String(value ?? '—').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[ch]);
+
+function fmtTime(entry) {
+  const raw = entry?.observedAtIso ?? entry?.observed_at_iso ?? entry?.observedAt ?? entry?.observed_at;
+  if (!raw) return '—';
+  if (typeof raw === 'string' && raw.includes('T')) return raw.slice(11, 19);
+  const date = new Date(Number(raw) * 1000);
+  return Number.isFinite(date.getTime()) ? date.toLocaleTimeString('zh-CN', { hour12: false }) : '—';
+}
+
+export class PageViews {
+  constructor(root, handlers = {}) {
+    const byId = (id) => root.getElementById(id);
+    this.handlers = handlers;
+    this.active = 'dashboard';
+    this.alertFilter = 'active';
+    this.el = {
+      topologySub: byId('topology-sub'),
+      topologyBody: byId('topology-tbody'),
+      devicesSub: byId('devices-sub'),
+      devicesBody: byId('devices-tbody'),
+      alertsPageSub: byId('alerts-page-sub'),
+      alertsPageList: byId('alerts-page-list'),
+      inspectionBody: byId('inspection-body'),
+      runInspection: byId('btn-run-inspection-page'),
+      sections: Array.from(root.querySelectorAll('.page-view')),
+      filters: Array.from(root.querySelectorAll('.page-filter')),
+      navButtons: Array.from(root.querySelectorAll('.nav-btn')),
+    };
+
+    for (const button of this.el.filters) {
+      button.addEventListener('click', () => {
+        this.alertFilter = button.dataset.alertState || 'active';
+        for (const item of this.el.filters) item.classList.toggle('active', item === button);
+        if (this.lastSnapshot) this.refreshAlerts(this.lastSnapshot);
+      });
+    }
+    this.el.runInspection?.addEventListener('click', () => this.handlers.onRunInspection?.());
+    for (const button of this.el.navButtons) {
+      button.addEventListener('click', () => this.handlers.onViewChange?.(button.dataset.view));
+    }
+  }
+
+  setActive(name) {
+    this.active = name;
+    for (const section of this.el.sections) {
+      section.classList.toggle('active', section.dataset.page === name);
+    }
+    for (const button of this.el.navButtons) {
+      button.classList.toggle('active', button.dataset.view === name);
+    }
+  }
+
+  /** 快照到达时只刷新当前激活的视图（dashboard 视图由 hud 负责，跳过） */
+  refreshVisible(snapshot) {
+    if (!snapshot) return;
+    if (this.active === 'topology') this.refreshTopology(snapshot);
+    if (this.active === 'devices') this.refreshDevices(snapshot);
+    if (this.active === 'alerts') this.refreshAlerts(snapshot);
+  }
+
+  refreshTopology(snapshot) {
+    if (!this.el.topologyBody) return;
+    const links = snapshot?.topology?.links || [];
+    const labelOf = new Map(
+      (snapshot?.topology?.nodes || []).map((node) => [node.id, node.label || node.id]),
+    );
+    const deviceNameOf = new Map(
+      (snapshot?.devices || []).map((device) => [device.id, device.hostname]),
+    );
+    const nameOf = (id) => deviceNameOf.get(id) || labelOf.get(id) || id;
+    const up = links.filter((link) => link.up).length;
+    if (this.el.topologySub) {
+      this.el.topologySub.textContent = `${links.length} 条链路 · ${up} 条正常 · ${links.length - up} 条异常`;
+    }
+    this.el.topologyBody.innerHTML = links.length
+      ? links
+          .map((link) => {
+            const ok = Boolean(link.up);
+            return `<tr>
+              <td>${esc(nameOf(link.source))}</td>
+              <td>${esc(link.startPortName)}</td>
+              <td>${esc(nameOf(link.target))}</td>
+              <td>${esc(link.endPortName)}</td>
+              <td><span class="badge-cell ${ok ? 'ok' : 'bad'}">${ok ? 'up' : esc(link.linkStatus || 'down')}</span></td>
+            </tr>`;
+          })
+          .join('')
+      : '<tr><td colspan="5" class="table-empty">暂无拓扑数据</td></tr>';
+  }
+
+  refreshDevices(snapshot) {
+    if (!this.el.devicesBody) return;
+    const devices = snapshot?.devices || [];
+    const managed = devices.filter((device) => device.statusKind === 'managed').length;
+    if (this.el.devicesSub) {
+      this.el.devicesSub.textContent = `共 ${devices.length} 台 · ${managed} 台在线`;
+    }
+    this.el.devicesBody.innerHTML = devices.length
+      ? devices
+          .map((device) => {
+            const meta = device.statusMeta || STATUS_META[device.statusKind] || { label: device.statusKind, css: '#829ab5' };
+            const model = device.platformId || device.family || device.deviceType || '—';
+            return `<tr>
+              <td>${esc(device.hostname)}</td>
+              <td>${esc(model)}</td>
+              <td>${esc(device.managementIp)}</td>
+              <td><span class="badge-cell" style="color:${meta.css}">${esc(meta.label)}</span></td>
+              <td>${esc(device.collectionStatus || '—')}</td>
+            </tr>`;
+          })
+          .join('')
+      : '<tr><td colspan="5" class="table-empty">暂无设备数据</td></tr>';
+  }
+
+  refreshAlerts(snapshot) {
+    this.lastSnapshot = snapshot;
+    if (!this.el.alertsPageList) return;
+    const entries = (snapshot?.alerts || [])
+      .filter((entry) => this.alertFilter === 'all' || entry.state === this.alertFilter);
+    const activeCount = (snapshot?.alerts || []).filter((entry) => entry.state === 'active').length;
+    if (this.el.alertsPageSub) {
+      this.el.alertsPageSub.textContent =
+        `当前视图：${this.alertFilter === 'all' ? '全部' : this.alertFilter === 'active' ? '活跃' : '已恢复'} · 活跃 ${activeCount} 条`;
+    }
+    this.el.alertsPageList.innerHTML = entries.length
+      ? entries
+          .map((entry) => {
+            const actions =
+              entry.state === 'active'
+                ? '<button type="button" class="alert-clear-btn" data-page-action="silence" data-alert-id="' + esc(entry.id) + '">静默</button>'
+                : '<button type="button" class="alert-clear-btn" data-page-action="delete" data-alert-id="' + esc(entry.id) + '">删除</button>';
+            const stale = entry.staleSource ? ' <span class="badge-cell">NC 记录滞后</span>' : '';
+            return `<li class="page-alert-item">
+              <span class="page-alert-sev ${esc(entry.severity)}">${esc(entry.severity)}</span>
+              <span class="page-alert-main">
+                <strong>${esc(entry.title)}</strong>
+                <small>${esc(fmtTime(entry))} · ${esc(entry.alertType)}${stale}</small>
+              </span>
+              ${actions}
+            </li>`;
+          })
+          .join('')
+      : '<li class="table-empty">当前过滤条件下没有告警</li>';
+    for (const button of this.el.alertsPageList.querySelectorAll('[data-page-action]')) {
+      button.addEventListener('click', () => {
+        this.handlers.onAlertAction?.({
+          action: button.dataset.pageAction,
+          alertId: button.dataset.alertId,
+        });
+      });
+    }
+  }
+
+  async refreshInspection(admin) {
+    const body = this.el.inspectionBody;
+    if (!body) return;
+    body.innerHTML = '<div class="table-empty">正在加载最近巡检报告…</div>';
+    try {
+      const doc = await admin.inspectionLatest();
+      const report = doc?.report;
+      if (!doc?.available || !report) {
+        body.innerHTML = '<div class="table-empty">还没有巡检报告，点击右上角「立即巡检」生成</div>';
+        return;
+      }
+      const devices = report.devices || {};
+      const hosts = report.hosts || {};
+      const alerts = report.alerts || {};
+      const issues = report.issues || {};
+      const collection = report.collection || {};
+      const generated = report.generated_at
+        ? new Date(report.generated_at * 1000).toLocaleString('zh-CN', { hour12: false })
+        : '—';
+      const flaps = (alerts.top_flaps || [])
+        .map((item) => `${esc(item.dedup_key)} ×${item.count}`)
+        .join('、');
+      body.innerHTML = `
+        <div class="page-head" style="margin:0 0 8px">
+          <span class="page-sub">生成于 ${esc(generated)} · ${report.trigger === 'manual' ? '手动触发' : '定时巡检'}</span>
+        </div>
+        <table class="data-table">
+          <tbody>
+            <tr><th>设备</th><td>${devices.reachable}/${devices.total} 台在线 · 链路 ${devices.links}</td></tr>
+            <tr><th>主机</th><td>${hosts.ok}/${hosts.total} 台可达</td></tr>
+            <tr><th>告警</th><td>活跃 ${alerts.active} · 最近 24 小时 ${alerts.last24h} 条</td></tr>
+            <tr><th>NC 问题</th><td>${issues.active} 条（其中 NC 记录滞后 ${issues.stale_source}）</td></tr>
+            <tr><th>采集</th><td>${collection.stale ? '异常' : '正常'}（累计 ${collection.polls} 轮，失败 ${collection.collect_errors} 次）</td></tr>
+            <tr><th>抖动最多</th><td>${flaps || '—'}</td></tr>
+          </tbody>
+        </table>
+        <div class="inspection-summary">
+          ${(report.summary || []).map((line) => `<div>· ${esc(line)}</div>`).join('')}
+        </div>`;
+    } catch (error) {
+      body.innerHTML = `<div class="table-empty">巡检报告加载失败：${esc(error?.message || error)}</div>`;
+    }
+  }
+}

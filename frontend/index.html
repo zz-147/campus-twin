@@ -13,6 +13,35 @@
 
       <!-- DOM 覆盖层：状态栏 / 面板 / 提示。这一层默认不拦截鼠标事件，只有可交互元素才拦截 -->
       <div id="ui-layer">
+        <!-- 左侧导航：视图切换（数据大屏 / 拓扑管理 / 设备管理 / 告警中心 / 巡检报告 / AI 运维） -->
+        <nav class="side-nav" id="side-nav" aria-label="主导航">
+          <div class="nav-group">监控</div>
+          <button type="button" class="nav-btn active" data-view="dashboard" id="nav-dashboard">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16v4"/></svg>
+            <span>数据大屏</span>
+          </button>
+          <button type="button" class="nav-btn" data-view="topology" id="nav-topology">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2.4"/><circle cx="19" cy="5" r="2.4"/><circle cx="19" cy="19" r="2.4"/><path d="M7.2 10.9L16.8 6.1M7.2 13.1l9.6 4.9"/></svg>
+            <span>拓扑管理</span>
+          </button>
+          <div class="nav-group">运维</div>
+          <button type="button" class="nav-btn" data-view="devices" id="nav-devices">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="16" height="6.5" rx="1.5"/><path d="M7.5 7.2h.01M7.5 16.7h.01"/></svg>
+            <span>设备管理</span>
+          </button>
+          <button type="button" class="nav-btn" data-view="alerts" id="nav-alerts">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5.5 1.8 6.6 1.8 6.6H4.2S6 14.5 6 9"/><path d="M10.2 20a2.2 2.2 0 0 0 3.6 0"/></svg>
+            <span>告警中心</span>
+          </button>
+          <button type="button" class="nav-btn" data-view="inspection" id="nav-inspection">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4.5" width="14" height="16" rx="2"/><path d="M9 4.5V3h6v1.5"/><path d="M9 13.5l2.2 2.2L15.5 11"/></svg>
+            <span>巡检报告</span>
+          </button>
+          <button type="button" class="nav-btn" data-view="ai" id="nav-ai">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 4.9L18.6 9.6l-4.9 1.7L12 16.2l-1.7-4.9L5.4 9.6l4.9-1.7z"/><path d="M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg>
+            <span>AI 运维</span>
+          </button>
+        </nav>
         <div class="vignette" aria-hidden="true"></div>
         <header class="topbar">
           <div class="brand">
@@ -111,6 +140,7 @@
           <div class="panel-head">
             <h2>告警 / 健康问题</h2>
             <div class="panel-head-right">
+              <button type="button" class="alert-clear-btn" id="btn-inspection" title="立即巡检：生成报告并推送通知">巡检</button>
               <button type="button" class="alert-clear-btn" id="btn-clear-cleared" title="清空全部已恢复告警" disabled>清空已恢复（0）</button>
               <span class="badge" id="alert-count">0</span>
             </div>
@@ -121,6 +151,8 @@
             <button type="button" class="alert-view-btn" data-alert-view="groups" id="alert-view-groups">按根因分组</button>
             <span class="alert-view-hint hidden" id="alert-groups-hint"></span>
           </div>
+          <!-- 最近 24 小时告警趋势（数据就绪后展开，无数据保持隐藏） -->
+          <div class="alert-trend hidden" id="alert-trend" title="最近 24 小时告警趋势"></div>
           <ul class="alert-list" id="alerts-list">
             <li class="empty">暂无告警</li>
           </ul>
@@ -129,6 +161,7 @@
 
         <!-- 右侧信息坞：设备详情 / AI 运维助手 / 路径追踪 / 可观测性 / 图例 五个页签 -->
         <aside class="panel right-dock" id="right-dock">
+          <div class="dock-grip" id="dock-grip" title="拖动移动面板 · 双击复位" aria-hidden="true">⋯</div>
           <div class="dock-tabs" role="tablist" aria-label="右侧信息面板">
             <button type="button" class="dock-tab active" data-tab="detail" id="tab-detail" role="tab" aria-selected="true">设备详情</button>
             <button type="button" class="dock-tab" data-tab="ai" id="tab-ai" role="tab" aria-selected="false">
@@ -154,8 +187,7 @@
                 <button type="button" class="ai-retry hidden" id="ai-retry" title="重新检测 AI 服务">重试连接</button>
               </div>
               <div class="ai-head-buttons">
-                <button type="button" class="btn small ghost" id="ai-expand" title="放大/还原对话框（Esc 退出）" aria-pressed="false">⛶ 放大</button>
-                <button type="button" class="btn small ghost" id="ai-history" title="查看/管理历史会话">历史会话</button>
+                                <button type="button" class="btn small ghost" id="ai-history" title="查看/管理历史会话">历史会话</button>
                 <button type="button" class="btn small ghost" id="ai-new" title="开始新对话">新对话</button>
               </div>
             </div>
@@ -262,6 +294,62 @@
             </div>
           </section>
         </aside>
+
+        <!-- 左侧导航切换出的整页视图（AI 运维视图复用右侧信息坞展开为整页） -->
+        <section class="page-view" id="view-topology" data-page="topology">
+          <div class="page-head">
+            <h2>拓扑管理</h2>
+            <span class="page-sub" id="topology-sub">—</span>
+          </div>
+          <div class="page-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>本端设备</th><th>本端端口</th><th>对端设备</th><th>对端端口</th><th>状态</th></tr>
+              </thead>
+              <tbody id="topology-tbody"><tr><td colspan="5" class="table-empty">暂无拓扑数据</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="page-view" id="view-devices" data-page="devices">
+          <div class="page-head">
+            <h2>设备管理</h2>
+            <span class="page-sub" id="devices-sub">—</span>
+          </div>
+          <div class="page-body">
+            <table class="data-table">
+              <thead>
+                <tr><th>设备名</th><th>型号</th><th>管理地址</th><th>状态</th><th>采集状态</th></tr>
+              </thead>
+              <tbody id="devices-tbody"><tr><td colspan="5" class="table-empty">暂无设备数据</td></tr></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="page-view" id="view-alerts" data-page="alerts">
+          <div class="page-head">
+            <h2>告警中心</h2>
+            <span class="page-sub" id="alerts-page-sub">—</span>
+          </div>
+          <div class="page-body">
+            <div class="page-toolbar">
+              <button type="button" class="page-filter active" data-alert-state="active">活跃</button>
+              <button type="button" class="page-filter" data-alert-state="cleared">已恢复</button>
+              <button type="button" class="page-filter" data-alert-state="all">全部</button>
+            </div>
+            <ul class="page-alert-list" id="alerts-page-list"><li class="table-empty">暂无告警</li></ul>
+          </div>
+        </section>
+
+        <section class="page-view" id="view-inspection" data-page="inspection">
+          <div class="page-head">
+            <h2>巡检报告</h2>
+            <button type="button" class="alert-clear-btn" id="btn-run-inspection-page">立即巡检</button>
+          </div>
+          <div class="page-body" id="inspection-body">
+            <div class="table-empty">还没有巡检报告，点击右上角「立即巡检」生成</div>
+          </div>
+        </section>
 
         <div class="tooltip hidden" id="tooltip"></div>
         <div class="toast hidden" id="toast"></div>

@@ -47,6 +47,8 @@ const ENDPOINTS = {
   // W3：告警带生命周期（active/cleared/info），summary 给状态栏计数
   alerts: '/api/alerts?limit=50&state=all',
   alertsSummary: '/api/alerts/summary',
+  // 24h 告警趋势（告警面板的迷你曲线；查询很轻，跟随常规轮询频率）
+  alertsTrend: '/api/alerts/trend?hours=24&points=48',
   detection: '/api/detection/rules',
   // W9：配置驱动场景（后端未就绪时 404 → 前端回退默认 4 栋楼布局）
   scene: '/api/scene',
@@ -78,6 +80,7 @@ export class DataClient {
     this._healthStatus = null;
     this._historyAlerts = [];
     this._alertsSummary = null;
+    this._alertsTrend = null;
     this._detection = null;
     this._refreshAlertSyncTimer = null;
     // W9：场景配置版本轮询（自动发现新设备/新楼栋）
@@ -146,6 +149,7 @@ export class DataClient {
 
       this._healthStatus = docs.health || this._healthStatus;
       if (docs.alerts?.alerts) this._historyAlerts = docs.alerts.alerts;
+      if (docs.alertsTrend) this._alertsTrend = docs.alertsTrend;
       // 缓存 W3 增强字段，供 WS 快照合并时复用
       this._alertsSummary = docs.alertsSummary || docs.alerts?.summary || this._alertsSummary;
       this._detection = docs.detection || docs.health?.detection || this._detection;
@@ -165,6 +169,7 @@ export class DataClient {
         healthStatus: this._healthStatus,
         alerts: this._historyAlerts,
         alertsSummary: this._alertsSummary ?? null,
+        alertsTrend: this._alertsTrend ?? null,
         detection: this._detection ?? null,
         scene: this._sceneDoc ?? null,
         scenePending: this._scenePendingDoc ?? null,

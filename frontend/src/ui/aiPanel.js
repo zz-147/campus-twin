@@ -61,13 +61,8 @@ export class AiPanel {
     this._conversations = [];
     this._historyLoaded = false;
     this._historyAvailable = null;
-    // W16：AI 对话框放大/全屏（Esc 还原 + localStorage 记忆）
+    // AI 已整页化（左侧导航进入），不再有“放大/还原”状态
     this._expanded = false;
-    this._onExpandedKeyDown = (event) => {
-      if (event.key !== 'Escape' || !this._expanded) return;
-      event.preventDefault();
-      this.setExpanded(false);
-    };
 
     const byId = (id) => root.getElementById(id);
     this.el = {
@@ -148,7 +143,6 @@ export class AiPanel {
 
     // W16：放大/还原 AI 对话框（按钮 / Esc / localStorage 记忆）
     this.el.expandButton?.addEventListener('click', () => this.setExpanded(!this._expanded));
-    document.addEventListener('keydown', this._onExpandedKeyDown);
 
     // W9：历史会话入口
     this.el.historyButton?.addEventListener('click', () => this._toggleHistory());
@@ -199,13 +193,13 @@ export class AiPanel {
   // W16：AI 对话框放大/全屏（按钮切换 + Esc 还原 + localStorage 记忆）
   // ------------------------------------------------------------------ //
   _initExpandedState() {
-    let stored = false;
+    // AI 已整页化：清掉历史残留的放大状态，普通视图不再出现放大态
     try {
-      stored = window.localStorage?.getItem(EXPAND_STORAGE_KEY) === '1';
+      window.localStorage?.removeItem(EXPAND_STORAGE_KEY);
     } catch {
-      /* 隐私模式/禁用 localStorage 时忽略，默认不放大 */
+      /* 忽略 */
     }
-    this.setExpanded(stored, { persist: false });
+    this.setExpanded(false, { persist: false });
   }
 
   /**
@@ -217,21 +211,6 @@ export class AiPanel {
     const next = Boolean(expanded);
     this._expanded = next;
     this.el.rightDock?.classList.toggle('ai-expanded', next);
-    if (this.el.expandButton) {
-      this.el.expandButton.textContent = next ? '⛶ 还原' : '⛶ 放大';
-      this.el.expandButton.setAttribute('aria-pressed', String(next));
-      this.el.expandButton.classList.toggle('active', next);
-      this.el.expandButton.title = next
-        ? '还原对话框（Esc 退出）'
-        : '放大对话框（Esc 退出）';
-    }
-    if (persist) {
-      try {
-        window.localStorage?.setItem(EXPAND_STORAGE_KEY, next ? '1' : '0');
-      } catch {
-        /* localStorage 不可用时不阻塞交互 */
-      }
-    }
     if (next) {
       // 刷新后保持放大态时，自动切到 AI 页签，确保用户看到放大的对话框
       this.root.getElementById('tab-ai')?.click();
@@ -769,7 +748,6 @@ export class AiPanel {
   dispose() {
     clearInterval(this._statusTimer);
     clearInterval(this._ticker);
-    document.removeEventListener('keydown', this._onExpandedKeyDown);
     this.agent.cancel();
     this.agent.cancelStream();
   }

@@ -13,6 +13,7 @@
 import { STATUS_META } from '../api/normalize.js';
 import { alertStateLabel } from '../api/alertsView.js';
 import { clamp, escapeHtml, formatClock, formatDateTime, formatPercent } from './format.js';
+import { makeDraggable } from './draggable.js';
 
 const LEGEND_ITEMS = [
   { kind: 'dot', color: STATUS_META.managed.css, label: '已纳管 / 在线（Managed）' },
@@ -72,10 +73,14 @@ export class Hud {
       api: byId('stat-api'),
       source: byId('stat-source'),
 
+      alertsPanel: byId('alerts-panel'),
+      rightDock: byId('right-dock'),
       alertsList: byId('alerts-list'),
       alertCount: byId('alert-count'),
       alertsFoot: byId('alerts-foot'),
       clearCleared: byId('btn-clear-cleared'),
+      inspection: byId('btn-inspection'),
+      alertTrend: byId('alert-trend'),
       sceneMeta: byId('scene-meta'),
       // W10：视图切换 / 通知状态
       alertViewButtons: Array.from(root.querySelectorAll('.alert-view-btn')),
@@ -138,6 +143,7 @@ export class Hud {
     });
     el.detailClose?.addEventListener('click', () => handlers.onDeselect?.());
     el.clearCleared?.addEventListener('click', () => handlers.onClearCleared?.());
+    el.inspection?.addEventListener('click', () => handlers.onInspection?.());
     // W10：全部 / 按根因分组 视图切换
     for (const button of el.alertViewButtons) {
       button.addEventListener('click', () => {
@@ -181,6 +187,19 @@ export class Hud {
     for (const tab of el.tabs) {
       tab.addEventListener('click', () => this.switchTab(tab.dataset.tab));
     }
+    // 页签切换回调（main.js 用它联动 AI 面板状态）
+    this.onTabSwitch = null;
+    // 浮层面板可拖动：告警面板按标题栏拖，信息坞按顶部把手拖；AI 放大态与 AI 视图禁止拖动
+    makeDraggable(el.alertsPanel, el.alertsPanel?.querySelector('.panel-head'), {
+      storageKey: 'campus-pos-alerts',
+    });
+    makeDraggable(el.rightDock, document.getElementById('dock-grip'), {
+      storageKey: 'campus-pos-dock',
+      disabled: () =>
+        Boolean(el.rightDock?.classList.contains('ai-expanded')) ||
+        document.body.dataset.view === 'ai',
+    });
+    el.alertTrend?.addEventListener('click', () => this.openTrendOverlay());
   }
 
   _renderLegend() {
@@ -198,6 +217,7 @@ export class Hud {
   // ------------------------------------------------------------------ //
   switchTab(tabName) {
     if (!tabName) return;
+    this.onTabSwitch?.(tabName);
     this._activeTab = tabName;
     for (const tab of this.el.tabs) {
       const active = tab.dataset.tab === tabName;
@@ -431,6 +451,112 @@ export class Hud {
     button.disabled = value <= 0;
     button.title =
       value > 0 ? `将软删除 ${value} 条已恢复告警（可审计）` : '当前没有可清空的已恢复告警';
+  }
+
+  /**
+   * 最近 24 小时告警趋势：等宽时间桶 → 迷你 SVG 曲线（面积 + 折线）。
+   * 数据未就绪时保持隐藏；调用方在 REST 快照刷新时传入最新 points。
+   */
+  renderAlertTrend(data) {
+    const host = this.el.alertTrend;
+    if (!host) return;
+    const points = Array.isArray(data?.points) ? data.points : null;
+    const total = Number(data?.total);
+    if (!points || points.length < 2 || !Number.isFinite(total)) return;
+    this._trendData = data;
+    const width = 348;
+    const height = 104;
+    const max = Math.max(...points.map((point) => point.count), 1);
+    const step = width / (points.length - 1);
+    const coords = points.map((point, index) => {
+      const x = (index * step).toFixed(1);
+      const y = (height - 5 - (point.count / max) * (height - 12)).toFixed(1);
+      return `${x},${y}`;
+    });
+    const last = points[points.length - 1]?.count ?? 0;
+    host.innerHTML = `
+      <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
+        <polygon class="alert-trend-area" points="0,${height} ${coords.join(' ')} ${width},${height}"/>
+        <polyline class="alert-trend-line" points="${coords.join(' ')}" fill="none"
+          stroke-width="1.6" stroke-linejoin="round"/>
+      </svg>
+      <span class="alert-trend-label">24h 告警 ${total} 条 · 点击放大</span>`;
+    host.title = '点击放大查看近 24 小时告警趋势';
+    host.classList.remove('hidden');
+  }
+
+  /** 24h 告警趋势大图浮层（点击左下角小曲线打开） */
+  openTrendOverlay() {
+    const data = this._trendData;
+    const points = Array.isArray(data?.points) ? data.points : null;
+    if (!points || points.length < 2) {
+      this.toast('还没有趋势数据，稍后再试', 'warn');
+      return;
+    }
+    const total = Number(data.total) || 0;
+    let host = document.getElementById('trend-overlay');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'trend-overlay';
+      document.body.appendChild(host);
+      host.addEventListener('click', (event) => {
+        if (event.target === host || event.target.closest('.trend-close')) {
+          host.classList.add('hidden');
+        }
+      });
+    }
+    const width = 880;
+    const height = 380;
+    const padLeft = 46;
+    const padRight = 18;
+    const padTop = 26;
+    const padBottom = 40;
+    const innerW = width - padLeft - padRight;
+    const innerH = height - padTop - padBottom;
+    const max = Math.max(...points.map((point) => point.count), 1);
+    const step = innerW / (points.length - 1);
+    const coords = points.map((point, index) => {
+      const x = (padLeft + index * step).toFixed(1);
+      const y = (padTop + innerH - (point.count / max) * innerH).toFixed(1);
+      return `${x},${y}`;
+    });
+    const labelEvery = Math.max(Math.round(points.length / 6), 1);
+    const timeLabel = (t) => {
+      const date = new Date(t * 1000);
+      return Number.isFinite(date.getTime())
+        ? date.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' })
+        : '';
+    };
+    const axis = points
+      .map((point, index) => ({ point, index }))
+      .filter(({ index }) => index % labelEvery === 0 || index === points.length - 1)
+      .map(
+        ({ point, index }) =>
+          `<text x="${(padLeft + index * step).toFixed(1)}" y="${height - 14}" text-anchor="middle" class="trend-axis">${timeLabel(point.t)}</text>`,
+      )
+      .join('');
+    const grid = [0.25, 0.5, 0.75]
+      .map((ratio) => {
+        const y = (padTop + innerH - innerH * ratio).toFixed(1);
+        return `<line x1="${padLeft}" y1="${y}" x2="${width - padRight}" y2="${y}" class="trend-grid"/>`;
+      })
+      .join('');
+    host.innerHTML = `
+      <div class="trend-box">
+        <div class="trend-head">
+          <strong>最近 24 小时告警趋势</strong>
+          <span>共 ${total} 条 · 峰值 ${max} 条/桶</span>
+          <button type="button" class="trend-close">✕ 关闭</button>
+        </div>
+        <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
+          ${grid}
+          <polygon class="trend-area" points="${padLeft},${padTop + innerH} ${coords.join(' ')} ${padLeft + innerW},${padTop + innerH}"/>
+          <polyline class="trend-line big" points="${coords.join(' ')}" fill="none" stroke-width="2.2" stroke-linejoin="round"/>
+          ${axis}
+        </svg>
+        <div class="trend-note">横轴为时间（约 30 分钟一格），纵轴为该时段新产生的告警数；数据来自后端 /api/alerts/trend。</div>
+      </div>`;
+    host.classList.remove('hidden');
   }
 
   /** 右侧图例页签展示当前场景配置来源/版本 */

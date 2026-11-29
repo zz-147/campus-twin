@@ -28,6 +28,7 @@ import { buildSceneItems, summarizeSceneItems } from './scene/items.js';
 import { fallbackSceneConfig } from './scene/sceneConfig.js';
 import { CampusScene } from './scene/CampusScene.js';
 import { Hud } from './ui/hud.js';
+import { PageViews } from './ui/pageViews.js';
 import { AiPanel } from './ui/aiPanel.js';
 import { NewDevicesBanner } from './ui/newDevices.js';
 import { PathPanel } from './ui/pathPanel.js';
@@ -63,6 +64,7 @@ let newDeviceBanner = null;
 let pathPanel = null;
 let obsPanel = null;
 let notifySettings = null;
+let pageViews = null;
 
 // --------------------------------------------------------------------------- //
 // 启动
@@ -81,6 +83,8 @@ function boot() {
     // W9：告警数据管理（删除/静默）+ 清空已恢复
     onAlertAction: (payload) => handleAlertAction(payload),
     onClearCleared: () => handleClearCleared(),
+    // 智能巡检：立即巡检按钮
+    onInspection: () => handleInspection(),
     // W10：告警视图切换 / 通知测试
     onAlertViewChange: (view) => setAlertView(view),
     onNotifyTest: () => handleNotifyTest(),
@@ -89,12 +93,23 @@ function boot() {
   });
 
   admin = new AdminClient();
+  // 左侧导航 + 整页视图（拓扑/设备/告警中心/巡检；AI 复用右侧信息坞展开）
+  pageViews = new PageViews(document, {
+    onViewChange: (view) => setView(view),
+    onRunInspection: () => handleInspection(true),
+    onAlertAction: (payload) => handleAlertAction(payload),
+  });
+  setView('dashboard');
   // W16：通知设置对话框（懒创建 DOM；配置接口 404 时优雅降级）
   notifySettings = new NotifySettings(document, {
     onSave: (payload) => handleNotifyConfigSave(payload),
     onTest: () => handleNotifyDialogTest(),
     onChange: () => updateDebugStats(),
   });
+  // AI 面板放大/还原与页签联动：切走 AI 页签或离开 AI 视图时自动还原，避免放大后回不去
+  hud.onTabSwitch = (tabName) => {
+    if (tabName !== 'ai') aiPanel?.setExpanded(false);
+  };
   pathPanel = new PathPanel(document, {
     onTrace: (sourceIp, destIp) => handlePathTrace(sourceIp, destIp),
     onClear: () => handlePathClear(),
@@ -297,6 +312,8 @@ function applySnapshot(snapshot) {
   hud.updateStats(snapshot, { demo: state.demo });
   hud.setSceneMeta(snapshot.sceneMeta || {});
   hud.setNotifyStatus(snapshot.notifyStatus);
+  hud.renderAlertTrend(snapshot.alertsTrend);
+  pageViews?.refreshVisible(snapshot);
   state.notifyStatus = snapshot.notifyStatus || null;
   renderAlertPanel();
   hud.setSelectedItem(state.selectedKey ? state.itemsByKey.get(state.selectedKey) : null);
@@ -557,6 +574,49 @@ async function handleClearCleared() {
     client.refresh();
   } catch (error) {
     handleAdminError(error, '清空已恢复告警');
+  }
+}
+
+// --------------------------------------------------------------------------- //
+// 智能巡检：立即巡检（POST /api/inspection/run，通知开启时同时推送飞书卡片）
+// --------------------------------------------------------------------------- //
+// --------------------------------------------------------------------------- //
+// 左侧导航：视图切换
+// --------------------------------------------------------------------------- //
+function setView(name) {
+  const view = name || 'dashboard';
+  const previous = document.body.dataset.view || 'dashboard';
+  document.body.dataset.view = view;
+  pageViews?.setActive(view);
+  if (view === 'ai') {
+    hud?.switchTab('ai');
+    aiPanel?.setExpanded(true);
+  } else if (previous === 'ai' && view !== 'ai') {
+    aiPanel?.setExpanded(false);
+  }
+  if (view === 'alerts') pageViews?.refreshAlerts(state.snapshot);
+  if (view === 'topology') pageViews?.refreshTopology(state.snapshot);
+  if (view === 'devices') pageViews?.refreshDevices(state.snapshot);
+  if (view === 'inspection') pageViews?.refreshInspection(admin);
+}
+
+async function handleInspection(fromPage = false) {
+  if (state.demo) {
+    hud.toast('演示数据模式下不执行巡检', 'warn');
+    return;
+  }
+  hud.toast('正在巡检：聚合设备 / 主机 / 告警 / 采集状态…');
+  try {
+    const result = await admin.runInspection();
+    const report = result?.report || {};
+    const lines = report.summary || [];
+    if (!fromPage) {
+      hud.toast(`巡检完成：${lines[0] || '报告已生成'}`, 'info');
+      for (const line of lines.slice(1, 4)) hud.toast(line);
+    }
+    pageViews?.refreshInspection(admin);
+  } catch (error) {
+    handleAdminError(error, '巡检');
   }
 }
 
