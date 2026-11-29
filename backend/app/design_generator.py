@@ -803,7 +803,11 @@ def _isp_router(name: str, plan: _Plan) -> List[str]:
     L += ["enable", "configure terminal", "!"] + identity(name, domain=True) + ["!"]
     if edge_linked:
         p = plan.port_of[(name, edge)]
+        # ISP 侧出口互联同样是 4331 二层口（Gi0/1/x）：划 Vlan90，地址配 SVI 上
         L += ["interface {}".format(p), " description TO-{}".format(edge.upper()),
+              " switchport mode access", " switchport access vlan 90",
+              " spanning-tree portfast", " no shutdown", "!",
+              "interface Vlan90", " description TO-{}".format(edge.upper()),
               " ip address {} {}".format(_ip_of(ISP_WAN_NET, 1), _netmask_of(ISP_WAN_NET)),
               " no shutdown", "!"]
         L += ["!", "ip route 192.168.0.0 255.255.0.0 {}".format(_ip_of(ISP_WAN_NET, 2))]
@@ -851,7 +855,11 @@ def _branch_router(name: str, plan: _Plan) -> List[str]:
     if isp:
         p = plan.port_of[(name, isp)]
         wan_ip = _ip_of(BRANCH_WAN_NET, 2)
+        # 分校区 WAN 侧同样是 4331 二层口：划 Vlan91，地址配 SVI 上（与 ISP 侧对称）
         L += ["interface {}".format(p), " description TO-{}".format(isp.upper()),
+              " switchport mode access", " switchport access vlan 91",
+              " spanning-tree portfast", " no shutdown", "!",
+              "interface Vlan91", " description TO-{}".format(isp.upper()),
               " ip address {} {}".format(wan_ip, _netmask_of(BRANCH_WAN_NET)),
               " ip nat outside", " no shutdown", "!"]
     if branch_switches:
@@ -1003,6 +1011,45 @@ def _design_warnings(plan: _Plan) -> List[str]:
     return warns
 
 
+_GLOBAL_CMD_PREFIXES = (
+    "ip route", "ip nat inside source", "ip nat outside source", "ip nat pool",
+    "access-list", "ip access-list", "router ", "line ", "hostname ",
+    "enable secret", "username ", "no ip domain-lookup", "ip domain-name",
+    "vlan ", "spanning-tree mode", "ip dhcp ", "errdisable ", "ip default-gateway",
+    "ip routing",
+)
+
+
+def _ensure_section_exits(text: str) -> str:
+    """接口段之后显式补 exit——PT 在接口模式下会静默丢弃全局命令（真 IOS 会接受）。
+
+    模板以 `!` 分隔段（注释不会退出接口模式），这里做一次后处理保证每段
+    interface 后、第一条顶格全局命令前都有 exit。
+    """
+    lines = text.replace("\r\n", "\n").split("\n")
+    out: List[str] = []
+    in_interface = False
+    for line in lines:
+        if line.startswith("interface "):
+            in_interface = True
+            out.append(line)
+            continue
+        if in_interface:
+            if line.strip() == "exit":
+                in_interface = False
+                out.append(line)
+                continue
+            if (
+                line
+                and not line.startswith((" ", "!"))
+                and line.startswith(_GLOBAL_CMD_PREFIXES)
+            ):
+                out.append("exit")
+                in_interface = False
+        out.append(line)
+    return "\n".join(out)
+
+
 def generate_configs(design: Dict[str, Any]) -> Dict[str, Any]:
     """设计文档 -> {设备名: CLI 文本} + warnings。非法设计抛 DesignError（中文）。"""
     plan = _Plan(design)
@@ -1026,4 +1073,6 @@ def generate_configs(design: Dict[str, Any]) -> Dict[str, Any]:
         if role_of(dev) in TERMINAL_ROLES:
             configs[name] = _terminal_note(name, plan)
 
+    # 后处理：接口段后自动补 exit（PT 接口模式静默丢弃全局命令，见 docs 报错对照表）
+    configs = {name: _ensure_section_exits(text) for name, text in configs.items()}
     return {"configs": configs, "warnings": _design_warnings(plan)}

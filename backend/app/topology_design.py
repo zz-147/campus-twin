@@ -26,6 +26,7 @@ from app.design_generator import (
     DesignError,
     generate_configs,
 )
+from app.design_lint import lint_configs
 from app.store import Store
 
 logger = logging.getLogger("campus_twin.topology_design")
@@ -199,14 +200,24 @@ class TopologyDesignService:
         if design is None:
             raise DesignError("还没有保存设计草案，先在画布里画并保存")
         result = generate_configs(design)
+        # 配置预检：对照 PT 已知陷阱规则扫一遍（正常全绿 = 生成器内置规避的机器证明；
+        # 学生手改配置后重跑 generate 也能抓出手工引入的问题）
+        precheck = lint_configs(result["configs"])
         design["generated_configs"] = result["configs"]
         design["warnings"] = result["warnings"]
+        design["precheck"] = precheck
         document = self._commit(design, operator, "topology.design.generate", "topology-design",
                                 {"devices": len(result["configs"]),
-                                 "warnings": len(result["warnings"])})
-        logger.info("拓扑配置生成完成：%d 台设备，%d 条提示（operator=%s）",
-                    len(result["configs"]), len(result["warnings"]), operator)
+                                 "warnings": len(result["warnings"]),
+                                 "precheck_issues": len(precheck["issues"])})
+        logger.info("拓扑配置生成完成：%d 台设备，%d 条提示，预检 %d 条问题（operator=%s）",
+                    len(result["configs"]), len(result["warnings"]),
+                    len(precheck["issues"]), operator)
         return {"ok": True, "version": document["version"], "design": self.get_design()}
+
+    def lint(self, configs: Dict[str, str]) -> Dict[str, Any]:
+        """对任意配置文本跑 PT 陷阱预检（手改/手写配置场景）。"""
+        return lint_configs(configs)
 
     # ------------------------------------------------------------------ #
     # 应用到 3D 场景

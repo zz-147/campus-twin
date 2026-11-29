@@ -954,11 +954,28 @@ function openDesignConfigModal(design) {
   const names = Object.keys(configs);
   if (!modal || !list || !names.length) return;
   const warnList = design?.warnings || [];
+  const precheck = design?.precheck || null;
   if (warnings) {
+    const lines = [];
+    if (precheck) {
+      const issues = precheck.issues || [];
+      if (issues.length) {
+        lines.push(`预检：${issues.filter((i) => i.level === 'error').length} 个错误 / ${issues.filter((i) => i.level === 'warning').length} 个提醒（对照 PT 已知陷阱）`);
+        for (const issue of issues.slice(0, 6)) {
+          lines.push(`· [${issue.level === 'error' ? '错误' : '提醒'}] ${issue.device}: ${issue.rule} — ${issue.message}`);
+        }
+      } else {
+        lines.push(`预检：对照 ${Math.round((precheck.checked_rules || 0) / Math.max(1, names.length))} 条 PT 陷阱规则全部通过 ✓（生成器已内置规避）`);
+      }
+    }
     if (warnList.length) {
+      lines.push(`设计提示（不影响生成）:\n${warnList.map((w) => `· ${w}`).join('\n')}`);
+    }
+    if (lines.length) {
       warnings.hidden = false;
-      const warnText = warnList.map((w) => `· ${w}`).join('\n');
-      warnings.textContent = `设计提示（不影响生成）:\n${warnText}`;
+      const hasIssue = precheck && (precheck.issues || []).length > 0;
+      warnings.classList.toggle('has-issues', Boolean(hasIssue));
+      warnings.textContent = lines.join('\n');
     } else {
       warnings.hidden = true;
     }

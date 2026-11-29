@@ -4825,3 +4825,9 @@ body.panel-dragging #scene-root canvas {
   display: flex;
   gap: 8px;
 }
+
+.design-modal-warnings.has-issues {
+  background: rgba(180, 95, 95, 0.14);
+  border-color: rgba(220, 120, 120, 0.5);
+  color: #f0b9b9;
+}

@@ -1017,11 +1017,22 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def generate_topology_design(
         x_operator: str = Header(default="web-ui", alias="X-Operator"),
     ) -> Dict[str, Any]:
-        """对当前草案跑配置生成器 → 每台设备的 PT 可粘贴 CLI + 设计校验提示。"""
+        """对当前草案跑配置生成器 → 每台设备的 PT 可粘贴 CLI + 设计校验提示 + 预检。"""
         try:
             return app.state.topology_design.generate(normalize_operator(x_operator))
         except DesignError as exc:
             raise _design_http_error(exc) from exc
+
+    @app.post("/api/topology-design/lint", tags=["topology-design"])
+    def lint_topology_configs(
+        payload: Dict[str, Any],
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """对任意配置文本跑 PT 陷阱预检（手工修改/手写配置后检查是否踩坑）。"""
+        configs = payload.get("configs")
+        if not isinstance(configs, dict) or not configs:
+            raise HTTPException(status_code=400, detail="需要 configs 对象（设备名 -> CLI 文本）")
+        return app.state.topology_design.lint(configs)
 
     @app.post("/api/topology-design/apply", tags=["topology-design"])
     def apply_topology_design(
