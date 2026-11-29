@@ -46,6 +46,10 @@ export class TopologyDesigner {
     this.linkFrom = null; // 连线模式的起点设备名
     this.dirty = false;
     this.configs = null; // 最近一次生成的 {device: cli}
+    // 视图缩放/平移（viewBox 驱动：设备世界坐标不变，改可视窗口）
+    this.zoom = 1;
+    this.panX = 0;
+    this.panY = 0;
 
     this.root = root;
     this.svg = root.getElementById('design-canvas');
@@ -57,7 +61,9 @@ export class TopologyDesigner {
 
     this._bindChips();
     this._bindCanvas();
+    this._bindZoomControls();
     this._bindSideButtons();
+    this._updateViewBox();
     this.render();
   }
 
@@ -115,7 +121,7 @@ export class TopologyDesigner {
         this.linkFrom = null;
         this.hintEl.textContent = this.mode === 'link'
           ? '连线模式：点第一台设备，再点第二台。核心↔接入自动 trunk，路由器↔核心自动 routed。'
-          : '点击上方器件后在画布上放置；「连线」模式点两台设备；拖动可移动。';
+          : '放置：点器件后点画布；连线：点两台设备；拖动移动；空白拖动平移；滚轮缩放；点选中元素右上角 × 删除。';
       } else if (chip.dataset.role) {
         this.mode = `place:${chip.dataset.role}`;
         this.placePrefix = chip.dataset.prefix || 'SW';
@@ -127,7 +133,20 @@ export class TopologyDesigner {
 
   _bindCanvas() {
     let dragging = null; // {name, startX, startY, originX, originY, moved}
+    let panning = null; // {startClientX, startClientY, startPanX, startPanY, moved}
     this.svg.addEventListener('pointerdown', (event) => {
+      // 阻止浏览器默认行为：文本选择 / SVG 元素拖拽预览（Edge 会弹复制搜索浮层）
+      event.preventDefault();
+      const delDevice = event.target.closest('[data-del-device]');
+      const delLink = event.target.closest('[data-del-link]');
+      if (delDevice) {
+        this.removeDevice(delDevice.dataset.delDevice);
+        return;
+      }
+      if (delLink) {
+        this.removeLink(delLink.dataset.delLink);
+        return;
+      }
       const node = event.target.closest('[data-device]');
       if (node) {
         const name = node.dataset.device;
@@ -142,9 +161,33 @@ export class TopologyDesigner {
           dragging = { name, startX: point.x, startY: point.y, originX: device.x, originY: device.y, moved: false };
           this.svg.setPointerCapture(event.pointerId);
         }
+        return;
+      }
+      // 空白处：select 模式下拖动 = 平移画布
+      if (this.mode === 'select') {
+        panning = {
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          startPanX: this.panX,
+          startPanY: this.panY,
+          moved: false,
+        };
+        this.svg.setPointerCapture(event.pointerId);
       }
     });
     this.svg.addEventListener('pointermove', (event) => {
+      if (panning) {
+        const rect = this.svg.getBoundingClientRect();
+        const scale = rect.width / (CANVAS_W / this.zoom) || 1;
+        const dx = (event.clientX - panning.startClientX) / scale;
+        const dy = (event.clientY - panning.startClientY) / scale;
+        if (!panning.moved && Math.hypot(dx, dy) < 3) return;
+        panning.moved = true;
+        this.panX = panning.startPanX - dx;
+        this.panY = panning.startPanY - dy;
+        this._updateViewBox();
+        return;
+      }
       if (!dragging) return;
       const point = this._svgPoint(event);
       const dx = point.x - dragging.startX;
@@ -157,17 +200,37 @@ export class TopologyDesigner {
       device.y = Math.round(Math.min(Math.max(dragging.originY + dy, 24), CANVAS_H - 24));
       this._renderCanvasOnly();
     });
-    const finishDrag = () => {
-      if (dragging?.moved) {
-        this.markDirty();
-        this._renderSelection();
+    const finishDrag = (event) => {
+      if (panning) {
+        // 单击（没有拖动）空白 = 取消选择
+        if (!panning.moved && this.mode === 'select') this._select(null);
+        panning = null;
+      }
+      if (dragging) {
+        // 单击/拖完设备都选中它：侧栏出编辑表单（含删除按钮）+ 画布出 × 徽标
+        if (dragging.moved) this.markDirty();
+        this._select({ type: 'device', id: dragging.name });
       }
       dragging = null;
     };
     this.svg.addEventListener('pointerup', finishDrag);
     this.svg.addEventListener('pointerleave', finishDrag);
+    // 滚轮缩放（以鼠标位置为锚点）
+    this.svg.addEventListener('wheel', (event) => {
+      event.preventDefault();
+      const anchor = this._svgPoint(event);
+      const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+      this._zoomAt(factor, anchor.x, anchor.y);
+    }, { passive: false });
     this.svg.addEventListener('click', (event) => {
-      if (event.target.closest('[data-device]') || event.target.closest('[data-link]')) return;
+      const linkNode = event.target.closest('[data-link]');
+      if (linkNode) {
+        // 点链路 = 选中（侧栏改类型/删除；画布出 × 徽标）
+        if (this.mode === 'select') this._select({ type: 'link', id: linkNode.dataset.link });
+        return;
+      }
+      if (event.target.closest('[data-device]')) return;
+      if (event.target.closest('[data-del-device]') || event.target.closest('[data-del-link]')) return;
       const point = this._svgPoint(event);
       if (this.mode?.startsWith('place:')) {
         this._addDevice(this.placeRole, point.x, point.y);
@@ -185,6 +248,63 @@ export class TopologyDesigner {
       if (node) this.removeDevice(node.dataset.device);
       else if (edge) this.removeLink(edge.dataset.link);
     });
+  }
+
+  // ------------------------------------------------------------------ //
+  // 缩放 / 平移（viewBox 驱动）
+  // ------------------------------------------------------------------ //
+  _updateViewBox() {
+    const w = CANVAS_W / this.zoom;
+    const h = CANVAS_H / this.zoom;
+    this.svg.setAttribute('viewBox', `${this.panX} ${this.panY} ${w} ${h}`);
+    const label = this.root.getElementById('zoom-label');
+    if (label) label.textContent = `${Math.round(this.zoom * 100)}%`;
+  }
+
+  _zoomAt(factor, cx, cy) {
+    const newZoom = Math.min(3, Math.max(0.35, this.zoom * factor));
+    if (newZoom === this.zoom) return;
+    // 保持锚点的世界坐标在屏幕上不动：pan' = c - (c - pan) * zoom'/zoom
+    this.panX = cx - (cx - this.panX) * (this.zoom / newZoom);
+    this.panY = cy - (cy - this.panY) * (this.zoom / newZoom);
+    this.zoom = newZoom;
+    this._updateViewBox();
+  }
+
+  _bindZoomControls() {
+    const wrap = this.root.querySelector('.designer-canvas-wrap');
+    if (!wrap) return;
+    const controls = document.createElement('div');
+    controls.className = 'canvas-zoom';
+    controls.innerHTML = `
+      <button type="button" data-zoom="out" title="缩小">−</button>
+      <span id="zoom-label">100%</span>
+      <button type="button" data-zoom="in" title="放大">＋</button>
+      <button type="button" data-zoom="fit" title="复位视图">⌂</button>`;
+    wrap.appendChild(controls);
+    controls.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-zoom]');
+      if (!btn) return;
+      const kind = btn.dataset.zoom;
+      if (kind === 'in') this._zoomAt(1.25, CANVAS_W / 2, CANVAS_H / 2);
+      else if (kind === 'out') this._zoomAt(1 / 1.25, CANVAS_W / 2, CANVAS_H / 2);
+      else {
+        this.zoom = 1;
+        this.panX = 0;
+        this.panY = 0;
+        this._updateViewBox();
+      }
+    });
+  }
+
+  _svgPoint(event) {
+    const ctm = this.svg.getScreenCTM();
+    if (!ctm) return { x: 0, y: 0 };
+    const pt = this.svg.createSVGPoint();
+    pt.x = event.clientX;
+    pt.y = event.clientY;
+    const mapped = pt.matrixTransform(ctm.inverse());
+    return { x: mapped.x, y: mapped.y };
   }
 
   _bindSideButtons() {
@@ -305,7 +425,7 @@ export class TopologyDesigner {
       item.classList.toggle('active', item.dataset.mode === 'select');
     }
     if (this.hintEl) {
-      this.hintEl.textContent = '点击上方器件后在画布上放置；「连线」模式点两台设备；拖动可移动。';
+      this.hintEl.textContent = '选择模式：拖动设备移动、空白拖动平移画布、滚轮缩放；点选中元素右上角 × 删除。';
     }
     this._renderCanvasOnly();
   }
@@ -343,7 +463,6 @@ export class TopologyDesigner {
       if (!a || !b) continue;
       const id = this._linkId(link);
       const active = this.selected?.type === 'link' && this.selected.id === id;
-      const dashed = link.type === 'routed' ? '' : '';
       parts.push(
         `<g data-link="${esc(id)}" class="canvas-link ${link.type} ${active ? 'selected' : ''}">` +
         `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" ${dashed} />` +
@@ -379,6 +498,33 @@ export class TopologyDesigner {
           `<text x="${device.x}" y="${device.y - 2}">${esc(label)}</text>` +
           `<text x="${device.x}" y="${device.y + 12}" class="sub">${esc(sub)}</text></g>`,
         );
+      }
+      // 选中时在右上角画删除徽标（点一下即删；双击/侧栏删除仍可用）
+      if (selected) {
+        const bx = device.x + w / 2 - 2;
+        const by = device.y - h / 2 - 2;
+        parts.push(
+          `<g data-del-device="${esc(device.name)}" class="canvas-del">` +
+          `<circle cx="${bx}" cy="${by}" r="10" />` +
+          `<text x="${bx}" y="${by + 4}">×</text></g>`,
+        );
+      }
+    }
+    // 选中的链路：中点删除徽标
+    if (this.selected?.type === 'link') {
+      const link = this.design.links.find((l) => this._linkId(l) === this.selected.id);
+      if (link) {
+        const a = this.design.devices.find((d) => d.name === link.source);
+        const b = this.design.devices.find((d) => d.name === link.target);
+        if (a && b) {
+          const mx = (a.x + b.x) / 2 + 22;
+          const my = (a.y + b.y) / 2 - 16;
+          parts.push(
+            `<g data-del-link="${esc(this._linkId(link))}" class="canvas-del">` +
+            `<circle cx="${mx}" cy="${my}" r="10" />` +
+            `<text x="${mx}" y="${my + 4}">×</text></g>`,
+          );
+        }
       }
     }
     this.svg.innerHTML = parts.join('');
@@ -520,16 +666,5 @@ export class TopologyDesigner {
         this.render();
       });
     }
-  }
-
-  _svgPoint(event) {
-    const rect = this.svg.getBoundingClientRect();
-    const scale = Math.min(rect.width / CANVAS_W, rect.height / CANVAS_H) || 1;
-    const offsetX = (rect.width - CANVAS_W * scale) / 2;
-    const offsetY = (rect.height - CANVAS_H * scale) / 2;
-    return {
-      x: (event.clientX - rect.left - offsetX) / scale,
-      y: (event.clientY - rect.top - offsetY) / scale,
-    };
   }
 }
