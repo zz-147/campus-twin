@@ -128,6 +128,24 @@ docker compose down
 - PT 实验环境口令（`admin/cisco`、设备 enable 口令等）仅为本地 Packet Tracer 模拟器实验配置，与真实生产凭据无关。
 - 若发现密钥误提交，请立刻在 DeepSeek/OpenAI 控制台吊销并轮换。
 
+### 写接口门禁（安全加固）
+
+后端与 Agent 对所有**状态变更请求**（POST / DELETE / PUT / PATCH）统一实施两层防护：
+
+| 防护 | 行为 | 配置 |
+|---|---|---|
+| Origin 白名单 | 浏览器跨站伪造请求（Origin 不在白名单）→ `403`，防 CSRF：恶意网页借用户浏览器发起 AI 对话（消耗 LLM token）或确认设备级 action | 默认白名单：`5173`（大屏 dev）/ `5199`（构建产物预览）/ `8100`（同源部署）；用 `CORS_ORIGINS` / `AGENT_CORS_ORIGINS`（逗号分隔）覆盖 |
+| 可选 API_TOKEN | 非空时写请求必须携带 `X-API-Token` 头，否则 `401`（局域网/公网部署时启用） | 环境变量 `API_TOKEN`（后端）与 `AGENT_API_TOKEN`（Agent，回退读 `API_TOKEN` 可共用一个）；前端在控制台执行一次 `localStorage.setItem('api_token', '<令牌>')` 即自动携带 |
+
+不带 `Origin` 头的请求（同机 CLI、服务间调用、测试脚本）直接放行——信任域为本机；
+GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达性）。防抖测试与门禁测试
+见 `backend/tests/test_security_guard.py`、`agent/tests/test_security_guard.py`。
+
+**其他安全设计**：AI action 确认协议（设备级操作需人工确认，600 秒 TTL）、
+审计日志（operator/action/target/result，含通知配置变更）、告警静默生效
+（同源复发 1 小时内不再通知，防止"静默后仍刷屏"）、密钥只存环境变量
+（`repr`/日志/异常消息均不落盘）、Webhook URL 响应只回 masked 值。
+
 ## 数据真实性说明
 
 | 数据 | 来源 | 真实性 |
