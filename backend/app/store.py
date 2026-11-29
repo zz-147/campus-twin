@@ -582,6 +582,22 @@ class Store:
             ).fetchone()
         return _row_to_alert_dict(row) if row is not None else None
 
+    def last_silenced_at(self, dedup_key: str) -> Optional[float]:
+        """该 dedup_key 最近一次被静默的时间戳（不论该行后来是否恢复/删除）。
+
+        同源告警复发时（旧行已 cleared、新行重新 active），pipeline 用它判断
+        "静默后 1 小时内同源复发不再发通知"；从未静默过返回 None。
+        """
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT MAX(silenced_at) AS last_silenced FROM alerts "
+                "WHERE dedup_key=? AND silenced_at IS NOT NULL",
+                (dedup_key,),
+            ).fetchone()
+        if row is None or row["last_silenced"] is None:
+            return None
+        return float(row["last_silenced"])
+
     def resolve_alert(
         self,
         dedup_key: str,

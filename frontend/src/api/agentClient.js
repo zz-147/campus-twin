@@ -17,6 +17,9 @@ export const AGENT_LABEL = AGENT_BASE.replace(/^https?:\/\//, '');
 /** 真实大模型问答超时（毫秒）：20~40s 属正常，留足 120s 余量 */
 export const AGENT_TIMEOUT_MS = 120000;
 
+// 部署配置了 API_TOKEN 时，写请求（聊天/确认/清空会话）自动携带 X-API-Token
+import { authHeaders } from './authToken.js';
+
 async function fetchJson(url, { timeoutMs = 8000, ...options } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -152,7 +155,7 @@ export class AgentClient {
       const data = await fetchJson(`${this.baseUrl}/api/chat`, {
         timeoutMs: this.timeoutMs,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders() },
         body: JSON.stringify(payload),
       });
       if (!data || typeof data.answer !== 'string') {
@@ -245,7 +248,7 @@ export class AgentClient {
         response = await fetch(`${this.baseUrl}/api/chat/stream`, {
           method: 'POST',
           cache: 'no-store',
-          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...authHeaders() },
           body: JSON.stringify(payload),
           signal: controller.signal,
         });
@@ -396,7 +399,7 @@ export class AgentClient {
   async _request(path, { method = 'GET', body = null, timeoutMs = 8000 } = {}) {
     const options = { method, timeoutMs };
     if (body !== null && body !== undefined) {
-      options.headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+      options.headers = { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders() };
       options.body = JSON.stringify(body);
     }
     try {

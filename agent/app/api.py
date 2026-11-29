@@ -34,7 +34,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -130,6 +130,8 @@ class ConversationClearRequest(BaseModel):
 def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
     """应用工厂（测试可传入独立 settings；uvicorn 使用默认环境变量配置）。"""
     base_settings = settings
+    # CORS 白名单 / 状态变更门禁在构建 app 时就需要配置；uvicorn 路径在此读取 env。
+    config = base_settings or AgentSettings.from_env()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -220,7 +222,7 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=list(config.cors_origins),
         allow_methods=["*"],
         allow_headers=["*"],
         allow_credentials=False,
@@ -234,6 +236,29 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
         if content_type.startswith("application/json") and "charset" not in content_type.lower():
             response.headers["content-type"] = content_type + "; charset=utf-8"
         return response
+
+    # ------------------------------------------------------------------ #
+    # 状态变更门禁：与后端同一套约定。聊天（消耗 LLM token）、action
+    # confirm/cancel（触发设备级操作）、会话删除等跨站伪造请求一律 403；
+    # 配置 AGENT_API_TOKEN（或与后端共用 API_TOKEN）后进一步要求 X-API-Token。
+    # 不带 Origin 的请求（同机 CLI / 服务间调用 / 测试）放行——信任域为本机。
+    # ------------------------------------------------------------------ #
+    trusted_origins = {o.rstrip("/") for o in config.cors_origins if o.strip()}
+
+    @app.middleware("http")
+    async def state_change_guard(request: Request, call_next):
+        if request.method in ("POST", "DELETE", "PUT", "PATCH"):
+            origin = request.headers.get("origin", "")
+            if origin and origin.rstrip("/") not in trusted_origins:
+                return JSONResponse(
+                    {"detail": "跨站请求被拒绝：来源 {} 不在白名单".format(origin or "未知")},
+                    status_code=403,
+                )
+            if config.api_token:
+                supplied = request.headers.get("x-api-token", "")
+                if supplied != config.api_token:
+                    return JSONResponse({"detail": "缺少或错误的 X-API-Token"}, status_code=401)
+        return await call_next(request)
 
     # ------------------------------------------------------------------ #
     # 元信息

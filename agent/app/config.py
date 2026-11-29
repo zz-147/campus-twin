@@ -117,6 +117,12 @@ def _float_env(source: Mapping[str, str], name: str, default: float) -> float:
         return default
 
 
+def _cors_origins_env(source: Mapping[str, str]) -> Tuple[str, ...]:
+    """解析 AGENT_CORS_ORIGINS（回退 CORS_ORIGINS，与后端共用），逗号分隔；未设置返回空元组。"""
+    raw = _env(source, "AGENT_CORS_ORIGINS") or _env(source, "CORS_ORIGINS") or ""
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
 def normalize_provider(name: Optional[str]) -> str:
     """provider 名归一化（大小写/空格/常见别名）。"""
     value = (name or "").strip().lower().replace("-", "_")
@@ -209,6 +215,17 @@ class AgentSettings:
     api_host: str = "127.0.0.1"
     api_port: int = 8100
     log_level: str = "INFO"
+    # ---- 安全：CORS 白名单 / 状态变更门禁（与后端同一套约定） ----
+    # 默认只信任前端大屏（5173 dev / 5199 构建产物预览 / 8100 同源部署）；其余来源用
+    # AGENT_CORS_ORIGINS（或 CORS_ORIGINS，与后端共用）覆盖，逗号分隔。
+    cors_origins: Tuple[str, ...] = (
+        "http://127.0.0.1:5173", "http://localhost:5173",
+        "http://127.0.0.1:5199", "http://localhost:5199",
+        "http://127.0.0.1:8100", "http://localhost:8100",
+    )
+    # 非空时要求所有状态变更请求携带 X-API-Token（部署到局域网/公网时启用）。
+    # 与后端共用 API_TOKEN 环境变量，AGENT_API_TOKEN 可单独覆盖。
+    api_token: str = ""
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "AgentSettings":
@@ -266,6 +283,8 @@ class AgentSettings:
             api_host=_env(source, "AGENT_API_HOST") or "127.0.0.1",
             api_port=_int_env(source, "AGENT_API_PORT", 8100),
             log_level=(_env(source, "AGENT_LOG_LEVEL") or "INFO").upper(),
+            cors_origins=_cors_origins_env(source) or cls.cors_origins,
+            api_token=_env(source, "AGENT_API_TOKEN") or _env(source, "API_TOKEN") or "",
         )
 
     # ------------------------------------------------------------------ #

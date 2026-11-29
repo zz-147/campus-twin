@@ -64,6 +64,10 @@ logger = logging.getLogger("campus_twin.pipeline")
 
 BroadcastFn = Callable[[Dict[str, Any]], Awaitable[None]]
 
+# W9 静默生效窗口（秒）：同源（dedup_key）告警在静默后该窗口内复发不再发 Webhook
+# 通知——用户静默的是"这类故障的通知"，不是某一行告警。
+SILENCE_ECHO_WINDOW_S = 3600
+
 # 每 N 轮做一次指标/告警 TTL 清理
 PRUNE_EVERY_N_POLLS = 60
 # 拓扑快照只保留最近 N 行：内容不变时不新增，变化才追加，历史没有读取方
@@ -364,6 +368,8 @@ class CollectorPipeline:
                 )
         # W10：新产生的 active 告警投递到 Webhook 后台队列（不阻塞采集；基线轮不发）
         # 注意：入库后才能拿到 DB id，这里按 dedup_key 回填，保证 Webhook 消息带 alert_id。
+        # W9 静默生效：同源（dedup_key）告警在静默后 1 小时内复发的不发通知——
+        # 用户静默的是"这类故障的通知"，而不是某一行告警；旧行恢复后新行不再刷屏。
         if not baseline and self.notify is not None:
             for alert in outcome.active_alerts:
                 try:
@@ -374,6 +380,13 @@ class CollectorPipeline:
                                 alert.id = row.get("id")
                         except Exception:  # noqa: BLE001 - id 回填失败不影响通知
                             logger.debug("回填告警 id 失败", exc_info=True)
+                    if alert.dedup_key and self._recently_silenced(alert.dedup_key):
+                        logger.info(
+                            "告警 %s 在静默后 %d 秒内同源复发，跳过通知",
+                            alert.dedup_key,
+                            SILENCE_ECHO_WINDOW_S,
+                        )
+                        continue
                     self.notify.enqueue(alert)
                 except Exception:  # noqa: BLE001 - 通知失败不能影响采集
                     logger.exception("Webhook 通知入队失败")
@@ -415,6 +428,17 @@ class CollectorPipeline:
         except Exception:  # noqa: BLE001 - 检测失败不能影响采集主链路
             logger.exception("检测引擎异常，本轮跳过告警（采集快照仍更新）")
             return DetectionOutcome(baseline=baseline)
+
+    def _recently_silenced(self, dedup_key: str) -> bool:
+        """同源告警是否在静默生效窗口内被静默过（查询失败按未静默处理，不阻塞通知）。"""
+        try:
+            silenced_at = self.store.last_silenced_at(dedup_key)
+        except Exception:  # noqa: BLE001 - 静默查询失败不能影响采集主链路
+            logger.debug("静默窗口查询失败", exc_info=True)
+            return False
+        if silenced_at is None:
+            return False
+        return (time.time() - silenced_at) < SILENCE_ECHO_WINDOW_S
 
     def _prune_topology_snapshots(self) -> None:
         """拓扑快照只保留最近 ``TOPOLOGY_SNAPSHOT_KEEP`` 行（启动时和定期清理各做一次）。"""

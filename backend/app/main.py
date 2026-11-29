@@ -41,8 +41,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
-from fastapi import Body, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app import __version__
@@ -421,6 +422,29 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         allow_headers=["*"],
         allow_credentials=False,
     )
+
+    # ------------------------------------------------------------------ #
+    # 状态变更门禁：跨站浏览器请求（Origin 不在白名单）一律 403；
+    # 配置了 API_TOKEN 时进一步要求所有状态变更请求携带 X-API-Token（部署到局域网/公网用）。
+    # 不带 Origin 的请求（同机 CLI / 服务间调用 / 测试）放行——信任域为本机。
+    # ------------------------------------------------------------------ #
+    trusted_origins = {o.rstrip("/") for o in settings.cors_origins if o.strip()}
+
+    @app.middleware("http")
+    async def state_change_guard(request: Request, call_next):
+        if request.method in ("POST", "DELETE", "PUT", "PATCH"):
+            origin = request.headers.get("origin", "")
+            if origin and origin.rstrip("/") not in trusted_origins:
+                return JSONResponse(
+                    {"detail": "跨站请求被拒绝：来源 {} 不在白名单".format(origin or "未知")},
+                    status_code=403,
+                )
+            token_required = bool(getattr(settings, "api_token", ""))
+            if token_required:
+                supplied = request.headers.get("x-api-token", "")
+                if supplied != settings.api_token:
+                    return JSONResponse({"detail": "缺少或错误的 X-API-Token"}, status_code=401)
+        return await call_next(request)
 
     # ------------------------------------------------------------------ #
     # 内部工具
@@ -1083,7 +1107,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return app.state.notify.status()
 
     @app.post("/api/notify/config", tags=["notify"])
-    async def notify_config(request: NotifyConfigRequest) -> Dict[str, Any]:
+    async def notify_config(raw_request: Request, request: NotifyConfigRequest) -> Dict[str, Any]:
         """运行时更新通知配置（不重启）：校验 → apply_config → 持久化。
 
         - body 所有字段可选：`enabled` / `webhook_url` / `webhook_type` /
@@ -1094,6 +1118,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         - 响应只返回 masked URL，不泄露 webhook token。
         """
         changes = _normalize_notify_config_request(request)
+        operator = normalize_operator(raw_request.headers.get("x-operator"))
+        app.state.store.add_audit(
+            operator, "notify.config", "notification",
+            {"enabled": request.enabled, "webhook_type": request.webhook_type,
+             "min_severity": request.min_severity, "on_recovery": request.on_recovery},
+        )
         try:
             status = await app.state.notify.apply_config(**changes)
         except NotifyConfigError as exc:

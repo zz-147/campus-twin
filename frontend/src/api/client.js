@@ -74,6 +74,7 @@ export class DataClient {
     this._wsTimer = null;
     this._pollTimer = null;
     this._heartbeatTimer = null;
+    this._lastWsSeen = 0; // 半开检测：最近一次收到 WS 帧的时间戳
     this._refreshing = false;
     this._stopped = false;
     this._lastError = '';
@@ -236,11 +237,16 @@ export class DataClient {
       this.wsOpen = true;
       this._wsRetry = 0;
       this._lastError = '';
+      this._lastWsSeen = Date.now();
       // WS 首帧会推 snapshot；同时刷新一次 REST 以补齐 /api/health 的采集状态
       this.refresh();
     };
 
-    socket.onmessage = (event) => this._handleWsMessage(event.data);
+    // 半开检测的计时基准：任何一帧（含 pong）都算活动
+    socket.onmessage = (event) => {
+      this._lastWsSeen = Date.now();
+      this._handleWsMessage(event.data);
+    };
 
     socket.onclose = () => {
       this.wsOpen = false;
@@ -269,6 +275,15 @@ export class DataClient {
     clearInterval(this._heartbeatTimer);
     this._heartbeatTimer = setInterval(() => {
       if (this.wsOpen && this._ws?.readyState === WebSocket.OPEN) {
+        // 半开检测：服务端每 ~5 秒推快照、心跳 pong 1 秒内应回；
+        // 45 秒（连续两轮心跳）无任何入站帧说明连接已死但 TCP 未察觉，
+        // 主动断开并重连，避免"大屏停在旧数据"的假在线。
+        const silentFor = Date.now() - (this._lastWsSeen || 0);
+        if (silentFor > 45000) {
+          this._lastError = 'WebSocket 心跳超时，主动重连';
+          this._terminateWs();
+          return;
+        }
         try {
           this._ws.send('ping');
         } catch {
@@ -276,6 +291,29 @@ export class DataClient {
         }
       }
     }, 20000);
+  }
+
+  /** 主动终止疑似半开的连接：解绑事件（防止旧 socket 的 onclose 重复触发重试），立即调度重连。 */
+  _terminateWs() {
+    const socket = this._ws;
+    this.wsOpen = false;
+    this._ws = null;
+    if (socket) {
+      try {
+        socket.onclose = null;
+        socket.onerror = null;
+        socket.onmessage = null;
+        socket.onopen = null;
+      } catch {
+        /* 忽略 */
+      }
+      try {
+        socket.close();
+      } catch {
+        /* 忽略 */
+      }
+    }
+    this._scheduleWsRetry();
   }
 
   _handleWsMessage(raw) {

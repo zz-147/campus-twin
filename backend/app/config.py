@@ -144,7 +144,16 @@ class Settings:
 
     # ---- API / 日志 ----
     log_level: str = "INFO"
-    cors_origins: Tuple[str, ...] = field(default_factory=lambda: ("*",))
+    # CORS 白名单：默认只信任本机的大屏（5173 dev / 5199 构建产物预览）与 Agent（8100）来源。
+    # 部署到其他来源时用 CORS_ORIGINS 覆盖（逗号分隔，如 "http://192.168.1.10:5173,https://demo.example.com"）。
+    cors_origins: Tuple[str, ...] = (
+        "http://127.0.0.1:5173", "http://localhost:5173",
+        "http://127.0.0.1:5199", "http://localhost:5199",
+        "http://127.0.0.1:8100", "http://localhost:8100",
+    )
+    # 状态变更请求的门禁：跨站浏览器请求（Origin 不在白名单）一律 403。
+    # API_TOKEN 非空时进一步要求所有状态变更请求携带 X-API-Token（部署到局域网/公网时启用）。
+    api_token: str = ""
     # 单次 REST 查询返回的告警/指标条数上限
     max_alerts: int = 200
 
@@ -225,6 +234,12 @@ class Settings:
             snmp_timeout=_env_float("SNMP_TIMEOUT", cls.snmp_timeout),
             snmp_retries=int(_env_float("SNMP_RETRIES", float(cls.snmp_retries))),
             log_level=_env_str("LOG_LEVEL", cls.log_level).upper(),
+            cors_origins=tuple(
+                part.strip()
+                for part in _env_str("CORS_ORIGINS", ",".join(cls.cors_origins)).split(",")
+                if part.strip()
+            ) or cls.cors_origins,
+            api_token=_env_str("API_TOKEN", cls.api_token),
             max_alerts=int(_env_float("MAX_ALERTS", float(cls.max_alerts))),
         )
 

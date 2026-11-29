@@ -6,6 +6,7 @@
  * 由 UI 提示“后端暂不支持”，不影响其它功能。
  */
 import { API_BASE } from './client.js';
+import { authHeaders } from './authToken.js';
 
 const OPERATOR = 'web-ui';
 
@@ -30,6 +31,7 @@ async function requestJson(url, { method = 'GET', body = null, timeoutMs = 8000,
       headers: {
         Accept: 'application/json',
         'X-Operator': operator,
+        ...authHeaders(),
         ...(body !== null && body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       ...(body !== null && body !== undefined ? { body: JSON.stringify(body) } : {}),
