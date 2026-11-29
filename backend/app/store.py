@@ -132,6 +132,14 @@ CREATE TABLE IF NOT EXISTS scene_config (
     updated_at  REAL NOT NULL
 );
 
+-- 拓扑搭建助手：单行 JSON 设计文档（与 scene_config 同模式；AI 草案经 action 确认后写入）
+CREATE TABLE IF NOT EXISTS topology_design (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    version     INTEGER NOT NULL DEFAULT 0,
+    data        TEXT NOT NULL,
+    updated_at  REAL NOT NULL
+);
+
 -- W9 操作审计：所有写操作（告警管理 / 场景配置）记录 operator/action/target/detail
 CREATE TABLE IF NOT EXISTS audit_log (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -816,6 +824,45 @@ class Store:
     def scene_version(self) -> int:
         with self._db() as conn:
             row = conn.execute("SELECT version FROM scene_config WHERE id=1").fetchone()
+        return int(row["version"]) if row is not None else 0
+
+    # ------------------------------------------------------------------ #
+    # 拓扑搭建助手：设计文档（与 scene_config 同款单行 JSON 模式）
+    # ------------------------------------------------------------------ #
+    def load_topology_design(self) -> Optional[Dict[str, Any]]:
+        """读取 topology_design 单行 JSON 文档；未保存过返回 None。"""
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT version, data, updated_at FROM topology_design WHERE id=1"
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            document = json.loads(row["data"])
+        except (TypeError, ValueError):
+            return None
+        document["version"] = int(row["version"])
+        document["updated_at"] = row["updated_at"]
+        return document
+
+    def save_topology_design(self, document: Dict[str, Any]) -> None:
+        """写入 topology_design（单行 upsert），version 由调用方维护。"""
+        payload = json.dumps(document, ensure_ascii=False, sort_keys=True)
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO topology_design(id, version, data, updated_at) VALUES(1, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET version=excluded.version, "
+                "data=excluded.data, updated_at=excluded.updated_at",
+                (
+                    int(document.get("version", 1)),
+                    payload,
+                    float(document.get("updated_at", time.time())),
+                ),
+            )
+
+    def topology_design_version(self) -> int:
+        with self._db() as conn:
+            row = conn.execute("SELECT version FROM topology_design WHERE id=1").fetchone()
         return int(row["version"]) if row is not None else 0
 
     def load_alerts(

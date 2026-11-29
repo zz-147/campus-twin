@@ -61,7 +61,9 @@ from app.schemas import (
     PathTraceRequest,
     SceneDeviceRenameRequest,
 )
+from app.design_generator import DesignError
 from app.scene import SceneError, SceneService
+from app.topology_design import TopologyDesignService
 from app.store import Store
 
 logger = logging.getLogger("campus_twin.api")
@@ -348,6 +350,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         # W9：场景配置服务（首次访问自动 seed 默认 4 楼栋/12 设备）
         scene = SceneService(store)
         app.state.scene = scene
+        # 拓扑搭建助手：设计文档服务（画布/AI 生成 → 配置生成 → 应用到场景）
+        app.state.topology_design = TopologyDesignService(store, scene)
         driver, metrics_driver = await build_drivers(settings)
         # W10：路径追踪服务（NC flow-analysis + 缓存）与 Webhook 通知服务
         app.state.path_trace = PathTraceService(driver, settings)
@@ -982,6 +986,59 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     ) -> Dict[str, Any]:
         """重置为默认 4 楼栋 / 12 设备（审计 + version++）。"""
         return app.state.scene.reset(normalize_operator(x_operator))
+
+    # ------------------------------------------------------------------ #
+    # 拓扑搭建助手：设计草案 → 生成 PT 配置 → 应用到 3D 场景
+    # 写操作自动被状态变更门禁（Origin 白名单）覆盖；operator 记入审计。
+    # ------------------------------------------------------------------ #
+    def _design_http_error(exc: DesignError) -> HTTPException:
+        return HTTPException(status_code=getattr(exc, "status_code", 400), detail=str(exc))
+
+    @app.get("/api/topology-design", tags=["topology-design"])
+    def get_topology_design() -> Dict[str, Any]:
+        """当前拓扑设计草案（画布/AI 共用；未保存过返回空骨架）。"""
+        return app.state.topology_design.get_design()
+
+    @app.post("/api/topology-design", tags=["topology-design"])
+    def save_topology_design(
+        payload: Dict[str, Any],
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """保存设计草案（轻校验：结构合法即可存；完整性在生成配置时校验）。"""
+        try:
+            return app.state.topology_design.save_design(
+                payload, normalize_operator(x_operator),
+                source=str(payload.get("source") or "manual"),
+            )
+        except DesignError as exc:
+            raise _design_http_error(exc) from exc
+
+    @app.post("/api/topology-design/generate", tags=["topology-design"])
+    def generate_topology_design(
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """对当前草案跑配置生成器 → 每台设备的 PT 可粘贴 CLI + 设计校验提示。"""
+        try:
+            return app.state.topology_design.generate(normalize_operator(x_operator))
+        except DesignError as exc:
+            raise _design_http_error(exc) from exc
+
+    @app.post("/api/topology-design/apply", tags=["topology-design"])
+    def apply_topology_design(
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """把草案的楼栋/设备应用进 3D 场景（设备 pending，NC 发现后走确认流程）。"""
+        try:
+            return app.state.topology_design.apply_to_scene(normalize_operator(x_operator))
+        except DesignError as exc:
+            raise _design_http_error(exc) from exc
+
+    @app.delete("/api/topology-design", tags=["topology-design"])
+    def clear_topology_design(
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """清空设计草案（审计 + version++）。"""
+        return app.state.topology_design.clear(normalize_operator(x_operator))
 
     # ------------------------------------------------------------------ #
     # 仿真故障注入（仅 DRIVER=simulator 或启用仿真指标时可用）
