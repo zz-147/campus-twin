@@ -1,8 +1,8 @@
 # MCP 接入说明（W13：MCP Server + MCP Client 桥接）
 
 > 目标：把平台能力以 MCP 协议对外开放，同时让 Agent 通过 MCP 使用外部工具。
-> 环境：MCP SDK 要求 Python ≥3.10；项目主环境 3.9，因此 MCP 相关进程使用独立
-> `D:\zdsh\campus-twin\.venv-mcp314`（Python 3.14 + `mcp 1.30.0`），主项目零影响。
+> 环境：全栈 Python 3.14 / Node 24（2026-11-26 统一上调）。MCP 相关进程继续使用独立
+> `D:\zdsh\campus-twin\.venv-mcp314`（Python 3.14 + `mcp 1.30.0`），原因不是版本而是依赖与进程隔离：Agent 主 venv 不装 `mcp` SDK，外部 MCP server（Node）由桥拉起和管理，主项目零影响。
 
 ---
 
@@ -19,7 +19,7 @@
   campus-twin 后端 :8000（真实网络数据）
 
 【B. MCP Client 桥接（对内）】
-  Agent :8100（py3.9，LangGraph）
+  Agent :8100（py3.14，LangGraph，不装 mcp SDK）
         │  HTTP（127.0.0.1:8200）
         ▼
   mcp_bridge/bridge.py（py3.14，mcp ClientSession/stdio）
@@ -83,27 +83,27 @@ D:\zdsh\campus-twin\.venv-mcp314\Scripts\python.exe bridge.py --port 8200
 
 | 验证项 | 结果 |
 |---|---|
-| MCP Server `verify_client.py` | **ALL PASS**：tools=10 / resources=4 / prompts=3；get_devices 返回 5 台真实设备；读 scene 3713 字符、设计文档 8409 字符；后端不可用降级 PASS |
+| MCP Server `verify_client.py` | **ALL PASS**：tools=10 / resources=4 / prompts=3；get_devices 返回 14 台真实设备；读 scene 3713 字符、设计文档 8409 字符；后端不可用降级 PASS |
 | MCP Server pytest | **30 passed** |
 | Bridge `verify_bridge.py` | **ALL_BRIDGE_VERIFY_PASS**：total_tools=23（filesystem 14 + memory 9）；读 `configs/core-3650.txt` PASS；memory 写/查 PASS；越权写被拒 |
 | Bridge unittest | **10 passed** |
-| Agent pytest | **256 passed** |
+| Agent pytest | **360 passed** |
 | Agent live（真实 DeepSeek + Bridge） | 「读 configs/core-3650.txt 的 VLAN 配置」→ `route_source=rule`、`plan=[mcp_read]`、`mcp_calls=[filesystem/read_text_file ok 6.88ms]`、回答含真实 VLAN 10/20/... 与 trunk 要点；「MCP 接入了哪些工具」→ 列出 filesystem 14 + memory 9 = 23 |
 | 降级 | Bridge 未启动时 Agent 返回"请先启动 mcp_bridge/bridge.py"，不崩 |
 | 安全 | 只读白名单、路径穿越拒绝、只监听 127.0.0.1、全部调用写 `logs/mcp_bridge.log` |
 
 ## 五、演示脚本（约 1 分钟）
 
-1. 打开 MCP Inspector（URL 见终端输出）→ Connect → 展示 10 个工具 → Run `get_devices` 看真实 5 台设备
+1. 打开 MCP Inspector（URL 见终端输出）→ Connect → 展示 10 个工具 → Run `get_devices` 看真实 14 台设备
 2. 在 3D 大屏 AI 面板问：「帮我读一下 configs/core-3650.txt 里 VLAN 配置」→ 看它走 MCP 读文件并回答真实 VLAN
 3. 问：「MCP 现在接入了哪些工具？」→ 23 个外部工具清单
 4. （可选）Claude Desktop / Cursor 里直接连 MCP Server 演示
 
 ## 六、面试讲点 / 简历写法
 
-> **MCP 双向集成**：①把平台 10 个运维工具、4 个资源、3 个提示词封装为 **MCP Server**（stdio，FastMCP），Claude Desktop / Cursor / VS Code 等任意 MCP 客户端可接入；②以 **MCP Client 桥接**（独立 Python 3.14 进程 + HTTP 适配层）为 Agent 接入 filesystem/memory 两个外部 MCP Server（23 个工具），实现工具协议化、只读权限隔离（白名单/路径穿越防护）与调用审计（trace.mcp_calls）。
+> **MCP 双向集成**：①把平台 10 个运维工具、4 个资源、3 个提示词封装为 **MCP Server**（stdio，FastMCP），Claude Desktop / Cursor / VS Code 等任意 MCP 客户端可接入；②以 **MCP Client 桥接**（独立进程 + HTTP 适配层，Agent 不装 MCP SDK）为 Agent 接入 filesystem/memory 两个外部 MCP Server（23 个工具），实现工具协议化、只读权限隔离（白名单/路径穿越防护）与调用审计（trace.mcp_calls）。
 
 **关键设计取舍**（面试可能问）：
-- 为什么 MCP 进程单独用 Python 3.14？→ 官方 SDK 要求 ≥3.10，主服务 3.9 不动，用子进程/桥接解耦，零侵入
-- 为什么做 Bridge 而不是 Agent 直接连？→ Agent 主环境 3.9 无法直接用 MCP SDK；Bridge 同时提供 SSH/权限/审计收口
+- 为什么 MCP 进程单独一个 venv / 进程？→ 全栈已是 3.14；拆开是为了让 `mcp` SDK 与 Node 子进程不进 Agent 的依赖与进程空间，用 HTTP 桥接解耦，零侵入
+- 为什么做 Bridge 而不是 Agent 直接连？→ 不让 `mcp` SDK 依赖和 Node 子进程进 Agent；Bridge 同时做权限白名单（只读 configs/docs）与审计（`logs/mcp_bridge.log`）收口
 - 安全：只读工具才对外；写能力不暴露；目录白名单 + localhost + 审计日志

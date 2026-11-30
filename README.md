@@ -24,7 +24,7 @@
 
 ```
 ┌──────────────── 数据源：Packet Tracer 9 ────────────────┐
-│  校园网络仿真（Core-3650 / 3×2960 / Router-4331 + 6 终端）│
+│  校园网络仿真（双核心/汇聚/接入/出口/分校区 共 14 台）    │
 │  Network Controller  →  Real World Access  →  :58000     │
 │  REST API：/network-device /topology /host               │
 │           /assurance/health-issues /flow-analysis         │
@@ -40,7 +40,7 @@
               │ REST/WS                     │ REST（只读工具）
 ┌─────────────▼───────────────┐  ┌──────────▼────────────────┐
 │ 3D 可视化大屏 :5173          │  │ AI 运维 Agent :8100        │
-│ Three.js 4 楼栋/12 标记      │  │ 8 个真实数据工具            │
+│ Three.js 六视图/7 栋楼       │  │ 23 个只读工具               │
 │ 告警脉冲/详情/实时状态       │  │ function calling 根因分析   │
 │ AI 对话面板（接入 8100）     │  │ provider 可切换（DeepSeek…）│
 └─────────────────────────────┘  └───────────────────────────┘
@@ -186,7 +186,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 
 | 项 | 真实数据 |
 |---|---|
-| RAG 语料 | 56 篇文档 → **107 chunk**（3 种 chunking：fixed 94 / section 107 / semantic 123） |
+| RAG 语料 | 2026-11 扩充后约 **430 chunk**（仓库文档动态索引 + 12 篇 runbook；W15 评测时为 56 篇文档 → 107 chunk，3 种 chunking：fixed 94 / section 107 / semantic 123） |
 | RAG 评测 | 48 query（6 类），最佳 semantic：BM25 recall@5 1.0 / hybrid MRR **0.877** / hybrid+rerank faithfulness **0.660** / 可溯源 1.000 |
 | Agent 可靠性 | 360 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
 | 断点恢复 | 图在 interrupt 暂停 → 进程退出 → 同 conversation_id 恢复 → 确认执行（不同 PID，总 4308ms） |
@@ -206,8 +206,9 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 | 设备配置文档（W17） | 加设备时自动生成 Markdown 配置文档（设备信息/端口连线表/完整 Cisco IOS CLI/验证命令/撤销命令；PC 给 PT GUI 步骤）；`GET /api/artifacts/{id}` 下载 .md/.txt（RFC5987 文件名、404 处理）；前端「📄 下载配置文档」按钮 + CLI 代码块「复制」；历史会话可恢复 |
 | 告警 AI 根因摘要 | critical 告警卡片附带「🤖 AI 分析」：通知 worker 在发送前调 Agent `POST /api/summarize`（大模型 + 知识库命中 → 按告警类型的模板兜底，mock/离线环境也有产出）；只对“告警”卡片生成，恢复/巡检/测试卡片不调；`NOTIFY_AI_SUMMARY=0` 关闭，`NOTIFY_SUMMARY_TIMEOUT`（默认 8 秒）超时即发不带 AI 段的卡片；Agent 配了令牌时后端用 `AGENT_API_TOKEN`（回退 `API_TOKEN`）携带 |
 | 智能巡检 + AI 解读 | 定时（`INSPECTION_INTERVAL_SECONDS`，默认 3600）或手动（`POST /api/inspection/run`）聚合设备 / 主机 / 告警 / 采集状态生成巡检报告并推送卡片；报告附「AI 解读」（总体结论 + 风险 + 建议动作）：后端调 Agent `POST /api/summarize`（kind=inspection，大模型回 JSON → 解析不了用规则模板兜底），写进报告的 `ai_summary` 并随报告落盘，飞书 / 钉钉 / 企微巡检卡片和大屏「巡检报告」页都会显示；`INSPECTION_AI_SUMMARY=0` 关闭，Agent 不可用时报告照常生成 |
+| 知识库评测（2026-11-30 重跑） | 428 默认 chunk / 48 query / 4 配置；最佳 hybrid_rerank：recall@5 **0.938**、MRR **0.776**、faithfulness **0.727**、引用可溯源率 1.000；「引用准确率」（引用中相关占比）0.287。与 W15 的小语料相比：recall@5 由 1.00 降到 0.94，faithfulness 由 0.66 升到 0.73 |
 | 测试 | 后端 **316 tests**、Agent **360 tests**、MCP 40、前端构建 33 modules（gzip JS 216.78 kB）；38 场景评测 100%、动作 15/15、自动执行违规 0 |
-| 实测 | 真实飞书群收到红/绿卡片（status 返回 masked URL、sent/failed 计数）；PT 故障注入 5 秒内出告警；设备添加 → PC-JX4 → 说「删掉刚加的」→ 确认卡片 → 删除成功 |
+| 实测 | 真实飞书群收到红/绿卡片（status 返回 masked URL、sent/failed 计数）；PT 故障注入后约 15 秒出告警（3 轮防抖确认）；设备添加 → PC-JX4 → 说「删掉刚加的」→ 确认卡片 → 删除成功 |
 
 飞书接入步骤见 [docs/飞书接入说明.md](docs/飞书接入说明.md)。
 
