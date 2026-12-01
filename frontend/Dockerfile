@@ -4,7 +4,7 @@
 # 构建：docker build -t campus-twin/frontend:local ./frontend
 # 运行：见根目录 docker-compose.yml
 #
-# 说明：本机未安装 Docker，本文件与 compose 仅做静态校验，未在本机 build/run 实测。
+# 说明：2026-12-01 本机 Docker Desktop 实测 build/run 通过（compose 四镜像之一）。
 #       前端 API 地址是“浏览器侧地址”，容器内构建默认写 http://127.0.0.1:8000/8100
 #       （即宿主机端口映射）；如部署到远端，请在 compose 中覆盖 build args。
 # ---------------------------------------------------------------------------

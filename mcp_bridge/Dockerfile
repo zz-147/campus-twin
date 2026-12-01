@@ -4,7 +4,7 @@
 # 构建：docker build -t campus-twin/mcp-bridge:local ./mcp_bridge
 # 运行：见根目录 docker-compose.yml
 #
-# 说明：本机未安装 Docker，本文件与 compose 仅做静态校验，未在本机 build/run 实测。
+# 说明：2026-12-01 本机 Docker Desktop 实测 build/run 通过（compose 四镜像之一）。
 #       - 本地 venv 为 Python 3.14；官方 python:3.14-slim 镜像发布时间可能滞后，
 #         若构建拉不到 3.14-slim，可改 python:3.13-slim（mcp 1.30 仅要求 >=3.10）。
 #       - bridge 的 config.json 里是 Windows 绝对路径 + npx 命令；镜像构建时用 Python

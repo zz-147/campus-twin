@@ -1,8 +1,8 @@
 # 部署与 CI（W15-P2）
 
-本文说明 Campus Twin 的三种运行方式：**本机直跑**（已实测）、**Docker Compose**（已写好并提供
-静态校验，但**本机未安装 Docker，未实测**）、**GitHub Actions 离线 CI**（workflow 已写好，需
-推送到 GitHub 后实际运行）。
+本文说明 Campus Twin 的三种运行方式：**本机直跑**（已实测）、**Docker Compose**（2026-12-01 本机
+Docker Desktop 实测：build/up 通过，见 2.7）、**GitHub Actions 离线 CI**（2026-11-30 起随 push
+实际运行，6 job 全绿）。
 
 | 方式 | 状态 | 说明 |
 |---|---|---|
@@ -176,16 +176,18 @@ docker compose up -d --build agent
 4. `flow-analysis`（路径追踪）、`/host`、`/assurance/health-issues` 等真实数据能力都依赖 NC，
    simulator 模式下路径追踪会返回“当前驱动不支持路径追踪/NC 不可用”的中文错误（设计如此）。
 
-### 2.7 Docker 未实测清单（如实标注）
+### 2.7 Docker 实测记录（2026-12-01，Docker Desktop 29.9.3）
 
-本机**未安装 Docker**，以下均**未执行**，仅静态校验：
-
-- [ ] `docker build` 四个镜像（基础镜像拉取、apt/npm/pip 依赖安装、跨平台构建）
-- [ ] `docker compose up` 与 4 个 healthcheck 的 healthy 转换
-- [ ] bridge 容器内 `npx` 首次拉取 filesystem/memory MCP servers（需网络）
-- [ ] frontend 容器内 `npm ci` / `vite build`（本机 npm build 已另行验证）
-- [ ] 容器内访问真实 PT NC（见 2.6，默认不可达）
-- [ ] volume 持久化与重启恢复
+- [x] `docker compose build`：四个镜像全部构建成功（backend / agent / frontend / mcp_bridge）
+- [x] `docker compose up` 与 4 个 healthcheck：全部 healthy；8000/8100/5173/8200 四端点 HTTP 200
+  （容器内为设计的离线默认：backend=simulator 驱动、agent=mock + langgraph）
+- [x] bridge 容器内 `npx` 拉取 MCP servers：memory 正常连接（9 工具）；**⚠️ filesystem server
+  容器内连接关闭（McpError: Connection closed），待查**——宿主机直跑两台均正常，
+  疑与镜像内 config 路径改写或 configs/docs 只读挂载有关
+- [x] frontend 容器内 `npm ci` / `vite build`（镜像构建成功即包含）
+- [x] `down` / `up` 重启循环：四端点恢复 HTTP 200
+- [ ] 容器内访问真实 PT NC：未实测（本机 PT 未开；设计上默认不可达，见 2.6）
+- [ ] volume 数据跨周期保留：未断言（重启循环通过，但未写入标记数据验证）
 
 已静态校验（见「五、静态校验记录」）：YAML 可解析、4 服务/端口/healthcheck/depends_on/volume
 齐全、build context 与 Dockerfile 路径存在、compose 无真实密钥、Dockerfile 关键指令（FROM/
@@ -206,7 +208,7 @@ COPY/EXPOSE/HEALTHCHECK/CMD）齐全。
 [![CI](https://github.com/zz-147/campus-twin/actions/workflows/ci.yml/badge.svg)](https://github.com/zz-147/campus-twin/actions/workflows/ci.yml)
 ```
 
-> 徽章/流水线需仓库 `zz-147/campus-twin` 推送后由 GitHub 实际运行，本地无法执行 Actions。
+> 徽章/流水线自 2026-11-30 首次 push 起由 GitHub 实际运行（多轮全绿，含修复轮）。
 
 ### 3.2 6 个 job（全部离线，不连真实 LLM / PT / NC）
 
@@ -289,10 +291,10 @@ D:\zdsh\campus-twin\.venv\Scripts\python.exe -c "import yaml; ..."
 | compose 是否含真实密钥 | ✅ 无（`sk-` 字面量 0 处；LLM_API_KEY 空占位） |
 | `ci.yml` YAML 解析 + 6 job + 版本/缓存/timeout | ✅ 通过 |
 | npm ci lockfile（feishu-bot/frontend） | ✅ 存在 |
-| Dockerfile 静态指令（FROM/COPY/EXPOSE/HEALTHCHECK/CMD、说明注释） | ✅ 4/4 通过（未 build） |
+| Dockerfile 静态指令（FROM/COPY/EXPOSE/HEALTHCHECK/CMD、说明注释） | ✅ 4/4 通过（2026-12-01 已 build） |
 | Mermaid 架构图 / CI 徽章 / compose 快速启动（README） | ✅ 存在 |
 
-**未实测**：所有 `docker build`/`docker compose` 命令、GitHub Actions 实际运行（见 2.7、3.1）。
+**已实测（2026-11-30 / 12-01）**：GitHub Actions 随 push 实际运行且全绿（见 3.1）、`docker compose build/up`（见 2.7）；未实测项见 2.7 剩余两框。
 
 ---
 
@@ -313,7 +315,7 @@ D:\zdsh\campus-twin\.venv\Scripts\python.exe -c "import yaml; ..."
 
 ## 七、后续改进
 
-1. 有 Docker 环境后补跑 `docker compose up`，把 2.7 的未实测项逐条勾掉并补截图。
+1. ~~有 Docker 环境后补跑 `docker compose up`~~ 已完成（2026-12-01，见 2.7）；剩余：容器内 filesystem MCP server 连接问题排查、真实 NC 访问与 volume 数据保留验证。
 2. 为 backend/agent/frontend/mcp_bridge 增加镜像构建 CI job（当前 CI 只跑离线测试，避免
    Actions 上构建耗时/网络波动）。
 3. 若要真正容器化 PT NC 数据链路，可在 Linux 宿主用 `network_mode: host` + 独立 compose

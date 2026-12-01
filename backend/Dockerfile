@@ -4,8 +4,7 @@
 # 构建：docker build -t campus-twin/backend:local ./backend
 # 运行：见根目录 docker-compose.yml；真实 PT NC 不在容器内，详见 docs/部署与CI.md
 #
-# 说明：本机未安装 Docker，本文件与 compose 仅做静态校验（YAML/路径/端口/依赖），
-#       未在本机 build/run 实测。
+# 说明：2026-12-01 本机 Docker Desktop 实测 build/run 通过（compose 四镜像之一）。
 # ---------------------------------------------------------------------------
 FROM python:3.14-slim
 

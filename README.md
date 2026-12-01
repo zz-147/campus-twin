@@ -101,11 +101,11 @@ npm run dev -- --port 5173
 > 模型切换：编辑 `agent\.env` 的 `LLM_PROVIDER / LLM_BASE_URL / LLM_MODEL / LLM_API_KEY`
 > 即可在 DeepSeek / OpenAI / Ollama / mock（离线规则）之间切换，无需改代码。
 
-### 方式 B：Docker Compose（一键启动，⚠️ 本机未安装 Docker，未实测）
+### 方式 B：Docker Compose（一键启动，2026-12-01 本机实测通过）
 
 已提供根目录 `docker-compose.yml` + 4 个 Dockerfile（backend / agent / frontend / mcp_bridge），
-已通过 YAML/路径/端口/依赖静态校验，但**未在本机执行 build/run**（本机无 Docker），
-细节、环境变量与未实测项见 [部署与 CI](docs/部署与CI.md)。
+2026-12-01 本机 Docker Desktop 实测：build 四镜像成功、up 后 4 容器 healthy、四端点 HTTP 200；
+细节、环境变量与实测记录见 [部署与 CI](docs/部署与CI.md)。
 
 ```powershell
 cd D:\zdsh\campus-twin
@@ -217,7 +217,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 ```
 campus-twin/
 ├─ .github/workflows/ci.yml  GitHub Actions 6 job 离线 CI（backend/agent/mcp/feishu/frontend）
-├─ docker-compose.yml  Docker Compose 一键启动（4 服务，⚠️ 本机未实测）
+├─ docker-compose.yml  Docker Compose 一键启动（4 服务，2026-12-01 实测通过）
 ├─ backend/          采集+检测服务（FastAPI :8000，316 tests）
 ├─ agent/            AI 运维 Agent（FastAPI :8100，360 tests，38 场景评测）
 ├─ mcp_server/       对外 MCP Server（stdio，10 tools/4 resources/3 prompts）
@@ -245,7 +245,7 @@ campus-twin/
 | [W9 Agent 扩展设计](docs/W9-Agent扩展设计.md) | 多 Agent / 场景自动化 / 数据管理契约 |
 | [W10 路径追踪告警聚合设计](docs/W10-路径追踪告警聚合设计.md) | 路径追踪 / 告警根因分组 / Webhook / SNMP 驱动契约 |
 | [MCP 接入说明](docs/MCP接入说明.md) | MCP Server（对外）+ MCP Client 桥接（对内）架构、配置、安全、验证 |
-| [部署与 CI](docs/部署与CI.md) | 本机/Docker Compose/Actions CI、PT NC 容器边界、静态校验与未实测项 |
+| [部署与 CI](docs/部署与CI.md) | 本机/Docker Compose/Actions CI、PT NC 容器边界、静态校验与实测记录 |
 | [飞书机器人接入](docs/飞书机器人接入.md) | 长连接双向接入：飞书里问 AI/查网络；白名单+限流+去重；写操作不执行 |
 | [飞书通知接入](docs/飞书接入说明.md) | 群自定义机器人 3 步接入、富卡片/恢复卡片示例、运行时配置 API、错误码排查 |
 | [作品集截图](docs/作品集.md) | 18 张真实运行截图（PT 拓扑/大屏/AI/路径追踪/MCP/架构图/评测数据）+ 使用建议 |

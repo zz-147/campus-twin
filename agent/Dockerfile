@@ -4,7 +4,7 @@
 # 构建：docker build -t campus-twin/agent:local ./agent
 # 运行：见根目录 docker-compose.yml；LLM key 通过环境变量注入，不写入镜像
 #
-# 说明：本机未安装 Docker，本文件与 compose 仅做静态校验，未在本机 build/run 实测。
+# 说明：2026-12-01 本机 Docker Desktop 实测 build/run 通过（compose 四镜像之一）。
 # ---------------------------------------------------------------------------
 FROM python:3.14-slim
 
