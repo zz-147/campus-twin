@@ -26,7 +26,8 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 DOCS_DIR = REPO_ROOT / "docs"
 
 #: 排除的非本项目文档（用户放在 docs 里的其他课程/项目文件）
-EXCLUDE_PATTERNS = ("FDE", "temp_reading")
+#: 求职材料不进运维助手的知识库：高频词密集，会把“无命中”判定带偏
+EXCLUDE_PATTERNS = ("FDE", "temp_reading", "面试问答手册", "简历精修版", "作品集")
 
 #: 仓库内要索引的根文档
 ROOT_DOC_FILES = ("README.md",)
