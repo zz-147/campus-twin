@@ -180,7 +180,12 @@ class MCPBridgeManager:
         # 可靠性：子进程可能卡死或退出。1) 单次调用有超时，不一直占着唯一的锁；
         # 2) 超时或传输层报错后把 server 标记为断开；3) 之后的调用在冷却时间外自动重连。
         self._call_timeout = _positive_float(config.get("call_timeout_seconds"), 15.0)
-        self._reconnect_cooldown = _positive_float(config.get("reconnect_cooldown_seconds"), 30.0)
+        # 冷却时间允许 0（不冷却，立即重连）；非法值回退默认 30 秒
+        try:
+            cooldown = float(config.get("reconnect_cooldown_seconds", 30.0))
+        except (TypeError, ValueError):
+            cooldown = 30.0
+        self._reconnect_cooldown = cooldown if cooldown >= 0 else 30.0
         self._connect_lock = asyncio.Lock()
         self._last_connect_attempt: Dict[str, float] = {}
 
@@ -243,7 +248,12 @@ class MCPBridgeManager:
         """server 的子进程死掉后，在冷却时间之外重连一次（并发调用只连一次）。"""
         if not self._started or server not in self._servers or server in self._sessions:
             return
-        if time.monotonic() - self._last_connect_attempt.get(server, 0.0) < self._reconnect_cooldown:
+        baseline = self._last_connect_attempt.get(server)
+        if baseline is None:
+            # 没有尝试记录就视为“刚试过”：从现在起等一个冷却期，行为不依赖机器开机时长
+            baseline = time.monotonic()
+            self._last_connect_attempt[server] = baseline
+        if time.monotonic() - baseline < self._reconnect_cooldown:
             return
         async with self._connect_lock:
             if server in self._sessions:

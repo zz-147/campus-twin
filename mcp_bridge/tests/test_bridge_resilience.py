@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 import unittest
 from unittest import mock
 
@@ -186,6 +187,8 @@ class ReconnectTests(unittest.TestCase):
         manager = MCPBridgeManager(_config(reconnect_cooldown_seconds=60.0))
         manager._started = True
         manager._stack = contextlib.AsyncExitStack()
+        # 基线不依赖机器开机时长：上次尝试定在 2 分钟前，冷却期已过，下一次调用允许重连
+        manager._last_connect_attempt["filesystem"] = time.monotonic() - 120.0
         attempts = []
 
         @contextlib.asynccontextmanager
