@@ -81,15 +81,17 @@ flowchart LR
 ## 快速启动（方式 A：本机直跑，4 步）
 
 ```powershell
-# 0) Packet Tracer 9 打开 pt\campus-final.pkt，NC 设备开启 Real World Access（端口 58000）
+# 0) Packet Tracer 9 打开实际工作拓扑，NC 设备开启 Real World Access（端口 58000）：
+#    C:\Users\aa156\Cisco Packet Tracer 9.0.0\saves\campus-v2.pkt（14 台设备，日常在此文件上继续保存）
+#    注意：仓库 pt\ 下的 .pkt 是阶段归档（campus-final.pkt 是旧的 5 台基线，不是当前拓扑）
 
 # 1) 后端（采集+检测）
 cd D:\zdsh\campus-twin\backend
-D:\zdsh\campus-twin\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+D:\毕设\work\venv-py314\Scripts\python.exe -m uvicorn app.main:app --port 8000
 
 # 2) AI Agent（读取 agent\.env 的模型配置）
 cd D:\zdsh\campus-twin\agent
-D:\zdsh\campus-twin\.venv\Scripts\python.exe -m uvicorn app.api:app --port 8100
+D:\毕设\work\venv-py314\Scripts\python.exe -m uvicorn app.api:app --port 8100
 
 # 3) 前端大屏
 cd D:\zdsh\campus-twin\frontend
