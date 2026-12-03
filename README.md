@@ -83,7 +83,7 @@ flowchart LR
 ```powershell
 # 0) Packet Tracer 9 打开实际工作拓扑，NC 设备开启 Real World Access（端口 58000）：
 #    C:\Users\aa156\Cisco Packet Tracer 9.0.0\saves\campus-v2.pkt（14 台设备，日常在此文件上继续保存）
-#    注意：仓库 pt\ 下的 .pkt 是阶段归档（campus-final.pkt 是旧的 5 台基线，不是当前拓扑）
+#    当前拓扑也已在仓库归档：pt/campus-v2.pkt（2026-12-01 保存，14 台设备）
 
 # 1) 后端（采集+检测）
 cd D:\zdsh\campus-twin\backend
@@ -230,7 +230,7 @@ campus-twin/
 ├─ docs/             设计/实验/演示/总结文档
 ├─ tools/            NC 探针、一键初始化、故障监控脚本
 ├─ data/raw/         NC API 真实响应样本
-├─ pt/               Packet Tracer 工程归档（campus-final.pkt 等阶段基线；当前工作拓扑在 PT saves 目录）
+├─ pt/               Packet Tracer 工程归档（campus-v2.pkt = 当前 14 台拓扑；campus-final.pkt 等为历史基线）
 └─ logs/             运行日志
 ```
 
