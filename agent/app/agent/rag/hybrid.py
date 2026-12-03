@@ -24,8 +24,9 @@ DEFAULT_MIN_BM25_SCORE = 10.0
 DEFAULT_MIN_COVERAGE = 0.5
 DEFAULT_MIN_TITLE_COVERAGE = 0.3
 #: 强词法匹配通道：诊断型查询（带设备名/楼栋名等专名）的正确块覆盖率可能只有
-#: 0.34~0.46（查询词多、块短），但 bm25 ≥40；无关查询最高 28.6。三通道取或。
-DEFAULT_MIN_STRONG_BM25 = 40.0
+#: 0.34~0.46（查询词多、块短）。无关查询最高 28.6，有效查询最低 35~40（语料
+#: 随仓库文档增删会漂移，阈值要留 6+ 分边际——40 就被漂移翻转过一次）。
+DEFAULT_MIN_STRONG_BM25 = 35.0
 
 #: RRF 常数
 RRF_K = 60

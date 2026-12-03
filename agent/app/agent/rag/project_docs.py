@@ -27,7 +27,11 @@ DOCS_DIR = REPO_ROOT / "docs"
 
 #: 排除的非本项目文档（用户放在 docs 里的其他课程/项目文件）
 #: 求职材料不进运维助手的知识库：高频词密集，会把“无命中”判定带偏
-EXCLUDE_PATTERNS = ("FDE", "temp_reading", "面试问答手册", "简历精修版", "作品集")
+EXCLUDE_PATTERNS = (
+    "FDE", "temp_reading", "面试问答手册", "简历精修版", "作品集",
+    "软件工程过程复盘", "面试官视角", "项目总结与简历", "讲解视频", "录屏演示",
+    "演示脚本", "逐字稿", "简历", "进度交接",
+)
 
 #: 仓库内要索引的根文档
 ROOT_DOC_FILES = ("README.md",)
@@ -114,6 +118,17 @@ def load_project_docs() -> List[Dict[str, Any]]:
 # 手写运维 runbook（配置生成器校园网家族 + 平台能力 + PT 限制）
 # --------------------------------------------------------------------------- #
 RUNBOOK_DOCS: List[Dict[str, Any]] = [
+    {
+        "doc_id": "RB-HOST-DOWN-CASE",
+        "title": "终端连不上网关 / 主机离线处置（host_down 实战案例）",
+        "source": "故障 runbook",
+        "sections": [
+            _sec("现象", "实训楼的 PC-SX1 为什么连不上网关：终端 ping 网关（192.168.30.1）全超时，同网段其他终端正常——平台判定为终端主机离线（host_down，PC-SX1 ping 失败）。"),
+            _sec("排查顺序", "①接入交换机对应端口状态（show interface / 灯）：down 就是线缆或网卡问题；②端口 access VLAN 是否还在正确网段（show vlan brief）；③终端本机 IP 配置（DHCP 没拿到地址会 169.254 开头）；④ping 网关和同网段邻居区分是终端问题还是 VLAN 网关问题。"),
+            _sec("结论判据", "网关和同网段其他终端都正常、只有这一台不通 → 终端侧问题（网卡/系统/线缆），不是网络配置；恢复后平台告警自动清除（pingStatus FAILURE → SUCCESS）。"),
+            _sec("常见问题", "PC 连不上网关是网络坏了还是电脑坏了？——看别人通不通：同 VLAN 别人正常就是这台终端自己的问题；都不通才查网关/交换机/VLAN 配置。"),
+        ],
+    },
     {
         "doc_id": "RB-OSPF",
         "title": "OSPF 邻居起不来 / 路由缺失排查",
