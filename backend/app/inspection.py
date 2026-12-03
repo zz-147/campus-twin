@@ -41,10 +41,12 @@ class InspectionService:
         self.notify = notify
         self.pipeline = pipeline
         self.latest: Optional[Dict[str, Any]] = None
+        self.history: List[Dict[str, Any]] = []
         self.run_count: int = 0
         self.last_error: Optional[str] = None
         self._task: Optional[asyncio.Task] = None
         self._path = Path(settings.db_path).parent / "inspection_latest.json"
+        self._history_path = Path(settings.db_path).parent / "inspection_history.json"
         # AI 解读：生成报告时向 Agent 取“结论 + 风险 + 建议”，拿不到就不带 ai_summary 字段。
         # 客户端由启动入口显式传入（main.py 用 SummaryClient.from_settings）；不传就不联网，
         # 所以单测和离线脚本天然不会碰到本机运行中的 Agent。
@@ -57,6 +59,7 @@ class InspectionService:
     async def start(self) -> None:
         interval = int(getattr(self.settings, "inspection_interval_seconds", 0) or 0)
         self._load_latest()
+        self._load_history()
         if interval <= 0:
             logger.info(
                 "定时巡检未启用（INSPECTION_INTERVAL_SECONDS=0），"
@@ -194,6 +197,7 @@ class InspectionService:
                 report["ai_summary"] = ai_summary
         self.run_count += 1
         self.latest = report
+        self._append_history(report)
         self.last_error = None
         try:
             self._persist(report)
@@ -255,6 +259,50 @@ class InspectionService:
         self._path.write_text(
             json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
         )
+
+    # ------------------------------------------------------------------ #
+    # 历史（最近 HISTORY_LIMIT 份；供 /api/inspection/history 与前端对比）
+    # ------------------------------------------------------------------ #
+    def _append_history(self, report: Dict[str, Any]) -> None:
+        self.history.append(report)
+        self.history = self.history[-10:]
+        try:
+            self._history_path.parent.mkdir(parents=True, exist_ok=True)
+            self._history_path.write_text(
+                json.dumps(self.history, ensure_ascii=False, indent=1), encoding="utf-8"
+            )
+        except OSError:
+            logger.exception("巡检历史落盘失败")
+
+    def _load_history(self) -> None:
+        try:
+            if self._history_path.exists():
+                self.history = json.loads(self._history_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.history = []
+
+    def history_meta(self) -> List[Dict[str, Any]]:
+        """历史报告列表（最新在前；含数字摘要与 AI 解读，不含逐台明细）。"""
+        out: List[Dict[str, Any]] = []
+        for report in reversed(self.history):
+            out.append({
+                "generated_at": report.get("generated_at"),
+                "trigger": report.get("trigger"),
+                "summary": report.get("summary"),
+                "devices": report.get("devices"),
+                "hosts": report.get("hosts"),
+                "alerts": report.get("alerts"),
+                "collection": report.get("collection"),
+                "issues": report.get("issues"),
+                "ai_summary": report.get("ai_summary"),
+            })
+        return out
+
+    def report_at(self, generated_at: str) -> Optional[Dict[str, Any]]:
+        for report in self.history:
+            if str(report.get("generated_at")) == str(generated_at):
+                return report
+        return None
 
     def _load_latest(self) -> None:
         try:

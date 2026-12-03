@@ -157,6 +157,8 @@ class CollectorPipeline:
         self._prune_counter: int = 0
         self._last_metrics: List[MetricPoint] = []
         self._last_cleared_summary: Optional[Dict[str, Any]] = None
+        # 告警集版本号：有新告警或恢复时 +1，随快照下发；前端据此跳过无谓重绘
+        self.alerts_version: int = 0
         self._baseline_logged: bool = False
         # 连续失败轮数 / 失败日志节流（避免 NC 长时间离线时每 5 秒刷一条 warning）
         self._consecutive_failures: int = 0
@@ -404,6 +406,8 @@ class CollectorPipeline:
                     )
             except Exception:  # noqa: BLE001 - 恢复通知失败不能影响采集
                 logger.exception("恢复通知入队失败")
+        if outcome.alerts or resolved_cleared:
+            self.alerts_version += 1
         if outcome.alerts:
             logger.info("本轮产生 %d 条新告警", len(outcome.alerts))
 
@@ -601,6 +605,7 @@ class CollectorPipeline:
                 "topology": {"nodes": [], "links": [], "source": None, "captured_at": None},
                 "hosts": [],
                 "issues": [],
+                "alerts_version": self.alerts_version,
                 "network_health": None,
             }
         return {
@@ -635,6 +640,7 @@ class CollectorPipeline:
             "hosts": [host.model_dump(mode="json") for host in state.hosts.values()],
             "issues": [issue.model_dump(mode="json") for issue in state.issues.values()],
             "network_health": self._snapshot_network_health(state),
+            "alerts_version": self.alerts_version,
         }
 
     def status(self) -> Dict[str, Any]:

@@ -194,6 +194,14 @@ export class AdminClient {
     });
   }
 
+  fetchInspectionHistory() {
+    return this._request('/api/inspection/history');
+  }
+
+  fetchInspectionReport(generatedAt) {
+    return this._request(`/api/inspection/report?generated_at=${encodeURIComponent(generatedAt)}`);
+  }
+
   resetScene() {
     return this._request('/api/scene/reset', { method: 'POST', body: {} });
   }

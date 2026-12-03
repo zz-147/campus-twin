@@ -19,6 +19,7 @@
  */
 import './styles.css';
 import { API_BASE, DataClient } from './api/client.js';
+import { authHeaders } from './api/authToken.js';
 import { AGENT_BASE, AgentClient } from './api/agentClient.js';
 import { AdminClient } from './api/adminClient.js';
 import { buildAlertEntries, countActiveEntries } from './api/alertsView.js';
@@ -103,6 +104,7 @@ function boot() {
     handlers: { onError: (message) => hud?.toast(message, 'error') },
   });
   bindTopologyDesigner();
+  document.getElementById('btn-export-alerts')?.addEventListener('click', () => handleExportAlertsCsv());
   pageViews = new PageViews(document, {
     onViewChange: (view) => setView(view),
     onTopologyTab: (tab) => {
@@ -935,6 +937,26 @@ function importDesignFromLive() {
     (renamed ? `（${renamed} 台命名不规范已保留原名，保存前请改名）` : '') +
     '——调整后点「保存草案」',
   );
+}
+
+async function handleExportAlertsCsv() {
+  hud?.toast('正在导出告警 CSV…');
+  try {
+    const response = await fetch(`${API_BASE}/api/alerts/export.csv?limit=1000&state=all`, {
+      headers: { Accept: 'text/csv', ...authHeaders() },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `alerts-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    hud?.toast('告警 CSV 已下载');
+  } catch (error) {
+    hud?.toast(`导出失败：${error?.message || error}`, 'error');
+  }
 }
 
 async function loadTopologyDesign() {

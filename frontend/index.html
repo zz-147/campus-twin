@@ -430,6 +430,7 @@
           <div class="page-head">
             <h2>告警中心</h2>
             <span class="page-sub" id="alerts-page-sub">—</span>
+            <button type="button" class="alert-clear-btn" id="btn-export-alerts">导出 CSV</button>
           </div>
           <div class="page-body">
             <div class="page-toolbar">
@@ -444,6 +445,7 @@
         <section class="page-view" id="view-inspection" data-page="inspection">
           <div class="page-head">
             <h2>巡检报告</h2>
+            <select id="inspection-history" class="page-filter" aria-label="历史巡检报告" hidden></select>
             <button type="button" class="alert-clear-btn" id="btn-run-inspection-page">立即巡检</button>
           </div>
           <div class="page-body" id="inspection-body">

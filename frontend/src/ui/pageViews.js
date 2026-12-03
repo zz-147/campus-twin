@@ -47,6 +47,7 @@ export class PageViews {
       button.addEventListener('click', () => {
         this.alertFilter = button.dataset.alertState || 'active';
         for (const item of this.el.filters) item.classList.toggle('active', item === button);
+        this._alertsForce = true; // 过滤条件变了必须重绘
         if (this.lastSnapshot) this.refreshAlerts(this.lastSnapshot);
       });
     }
@@ -149,6 +150,11 @@ export class PageViews {
   refreshAlerts(snapshot) {
     this.lastSnapshot = snapshot;
     if (!this.el.alertsPageList) return;
+    // 告警集没变化时跳过整段 DOM 重建（快照每 5 秒一次，告警低频变化）
+    const version = snapshot?.alertsVersion;
+    if (version && this._alertsVersion === version && !this._alertsForce) return;
+    this._alertsVersion = version ?? null;
+    this._alertsForce = false;
     const entries = (snapshot?.alerts || [])
       .filter((entry) => this.alertFilter === 'all' || entry.state === this.alertFilter);
     const activeCount = (snapshot?.alerts || []).filter((entry) => entry.state === 'active').length;
@@ -191,6 +197,44 @@ export class PageViews {
     body.innerHTML = '<div class="table-empty">正在加载最近巡检报告…</div>';
     try {
       const doc = await admin.inspectionLatest();
+      // 历史下拉：最新 + 最近 10 份（按 generated_at 去重）
+      const select = document.getElementById('inspection-history');
+      if (select) {
+        try {
+          const history = await admin.fetchInspectionHistory();
+          const seen = new Set();
+          const options = ['<option value="">最新报告</option>'];
+          for (const item of history.reports || []) {
+            const key = String(item.generated_at);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const label = `${new Date(key * 1000).toLocaleString('zh-CN', { hour12: false })} · ${item.trigger === 'manual' ? '手动' : '定时'}`;
+            options.push(`<option value="${key}">${label}</option>`);
+          }
+          select.innerHTML = options.join('');
+          select.hidden = options.length <= 1;
+        } catch {
+          select.hidden = true;
+        }
+        select.onchange = async () => {
+          if (!select.value) return this.refreshInspection(admin);
+          try {
+            const doc = await admin.fetchInspectionReport(select.value);
+            this._renderInspectionDoc(doc);
+          } catch {
+            body.innerHTML = '<div class="table-empty">这份历史报告读取失败</div>';
+          }
+        };
+      }
+      this._renderInspectionDoc(doc);
+    } catch (error) {
+      body.innerHTML = `<div class="table-empty">巡检报告加载失败：${esc(error?.message || error)}</div>`;
+    }
+  }
+
+  _renderInspectionDoc(doc) {
+    const body = this.el.inspectionBody;
+    try {
       const report = doc?.report;
       if (!doc?.available || !report) {
         body.innerHTML = '<div class="table-empty">还没有巡检报告，点击右上角「立即巡检」生成</div>';

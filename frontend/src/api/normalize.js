@@ -496,6 +496,7 @@ export function normalizeSnapshot(bundle = {}) {
     alertsSummary,
     // 最近 24h 告警趋势（REST 快照带，WS 快照没有时保持上一次的值）
     alertsTrend: bundle.alertsTrend ?? null,
+      alertsVersion: bundle.alertsVersion ?? null,
     detection,
     topology,
     health,

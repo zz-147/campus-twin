@@ -32,6 +32,8 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import logging
 import os
@@ -43,7 +45,7 @@ from urllib.parse import urlparse
 
 from fastapi import Body, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from app import __version__
@@ -653,6 +655,42 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             "alerts": alerts,
         }
 
+    @app.get("/api/alerts/export.csv", tags=["data"])
+    def export_alerts_csv(
+        limit: int = Query(default=1000, ge=1, le=1000),
+        state: str = Query(
+            default="all", pattern="^(all|active|cleared|info)$"
+        ),
+    ) -> Response:
+        """告警历史导出 CSV（带 BOM，Excel 直接打开中文不乱码）。"""
+        store = app.state.store
+        alerts = store.load_alerts(limit=limit, state=state)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow([
+            "id", "告警类型", "级别", "生命周期", "静默", "标题",
+            "设备", "产生时间", "恢复时间", "详情",
+        ])
+        for a in alerts:
+            writer.writerow([
+                a.get("id"),
+                a.get("alert_type") or "-",
+                a.get("severity") or "-",
+                a.get("state") or "-",
+                a.get("status") or "open",
+                a.get("title") or "",
+                a.get("device_id") or "-",
+                a.get("observed_at_iso") or "-",
+                a.get("resolved_at_iso") or "-",
+                (a.get("detail") or "").replace("\n", " ")[:200],
+            ])
+        content = "﻿" + buf.getvalue()
+        return Response(
+            content=content,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="alerts.csv"'},
+        )
+
     @app.get("/api/alerts/summary", tags=["data"])
     def alerts_summary() -> Dict[str, Any]:
         """告警生命周期统计（active/cleared/info）。"""
@@ -683,6 +721,28 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="巡检服务未就绪")
         report = await service.run_once(trigger="manual")
         return {"ok": True, "report": report}
+
+    @app.get("/api/inspection/history", tags=["inspection"])
+    def inspection_history() -> Dict[str, Any]:
+        """最近巡检报告列表（最新在前，最多 10 份；meta 不含全量明细）。"""
+        service: Optional[InspectionService] = getattr(app.state, "inspection", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="巡检服务未就绪")
+        reports = service.history_meta()
+        return {"count": len(reports), "reports": reports}
+
+    @app.get("/api/inspection/report", tags=["inspection"])
+    def inspection_report(
+        generated_at: str = Query(description="报告 generated_at（来自 /api/inspection/history）")
+    ) -> Dict[str, Any]:
+        """按 generated_at 取一份历史巡检报告全文。"""
+        service: Optional[InspectionService] = getattr(app.state, "inspection", None)
+        if service is None:
+            raise HTTPException(status_code=503, detail="巡检服务未就绪")
+        report = service.report_at(generated_at)
+        if report is None:
+            raise HTTPException(status_code=404, detail="没有这份历史巡检报告")
+        return {"available": True, "report": report}
 
     # ------------------------------------------------------------------ #
     # W9 告警数据管理（软删除 / 清空 / 静默 / 恢复 + 审计）
