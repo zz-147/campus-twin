@@ -328,6 +328,12 @@ body {
   margin-bottom: 9px;
 }
 
+.panel-head .alert-clear-btn,
+.panel-head button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .panel-head h2 {
   display: flex;
   align-items: center;
@@ -376,10 +382,11 @@ body {
    告警列表（左下）
    -------------------------------------------------------------------------- */
 .alerts-panel {
+  top: 84px; /* 顶栏(72px)之下；拖动位置由 draggable 安全区约束接管 */
   left: 18px;
   bottom: 18px;
   width: 386px;
-  max-height: 42vh;
+  max-height: none;
   display: flex;
   flex-direction: column;
 }
@@ -563,17 +570,24 @@ body {
 
 .dock-tabs {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
   padding: 3px;
   margin-bottom: 9px;
   border: 1px solid rgba(148, 163, 178, 0.22);
   border-radius: 9px;
   background: rgba(6, 16, 30, 0.65);
+  min-width: 0;
+}
+.dock-tab {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dock-tab {
-  flex: 1;
+  flex: 1 1 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4921,6 +4935,7 @@ body.panel-dragging #scene-root canvas {
   }
   .alerts-panel {
     width: 300px;
+    top: 76px;
   }
   .right-dock {
     width: 300px;
