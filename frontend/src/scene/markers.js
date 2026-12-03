@@ -41,7 +41,7 @@ function createStatusMaterial(color) {
 function createPendingOutline() {
   const edges = new THREE.EdgesGeometry(SHARED_GEOMETRY.pendingOutline);
   const material = new THREE.LineDashedMaterial({
-    color: 0xffc857,
+    color: 0xe2a63d,
     dashSize: 0.9,
     gapSize: 0.6,
     transparent: true,
@@ -60,7 +60,7 @@ function createPendingBadge() {
     worldHeight: 2.6,
     fontSize: 28,
     color: '#1b1405',
-    accent: '#ffc857',
+    accent: '#e2a63d',
     background: 'rgba(255,200,87,0.92)',
     showDot: false,
   });
@@ -129,7 +129,7 @@ export function createMarker(item) {
       const ring = new THREE.Mesh(
         SHARED_GEOMETRY.controllerRing,
         new THREE.MeshBasicMaterial({
-          color: 0x54e6ff,
+          color: 0xe8b04b,
           transparent: true,
           opacity: 0.6,
           depthWrite: false,
@@ -157,7 +157,7 @@ export function createMarker(item) {
   const label = makeLabelSprite(item.label || item.hostname, {
     worldHeight: 4.2,
     fontSize: 32,
-    color: '#e8f6ff',
+    color: '#eef1f4',
     accent: statusMeta.css,
     showDot: false,
   });

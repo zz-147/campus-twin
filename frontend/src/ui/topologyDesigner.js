@@ -13,7 +13,7 @@ const CANVAS_W = 1000;
 const CANVAS_H = 560;
 
 const ROLE_META = {
-  core: { label: '核心', color: '#7dd3fc', shape: 'rect' },
+  core: { label: '核心', color: '#e2a63d', shape: 'rect' },
   access: { label: '接入', color: '#7ee2b8', shape: 'rect' },
   edge: { label: '出口', color: '#fbbf77', shape: 'circle' },
   isp: { label: 'ISP', color: '#e8a0bf', shape: 'circle' },

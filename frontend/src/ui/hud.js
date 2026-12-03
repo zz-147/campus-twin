@@ -20,10 +20,10 @@ const LEGEND_ITEMS = [
   { kind: 'dot', color: STATUS_META.unreachable.css, label: '不可达（Unreachable）' },
   { kind: 'dot', color: STATUS_META.unsupported.css, label: '不支持（Unsupported）' },
   { kind: 'dot', color: STATUS_META.unknown.css, label: '无数据（蓝灰）' },
-  { kind: 'ring', color: '#ff3b52', label: '告警设备 · 脉冲光环' },
-  { kind: 'diamond', color: '#54e6ff', label: 'NC 数据源控制器' },
-  { kind: 'box', color: '#2f6f9e', label: '楼栋体块（半透明）' },
-  { kind: 'line', color: '#2f86c4', label: '设备间链路' },
+  { kind: 'ring', color: '#e05e5e', label: '告警设备 · 脉冲光环' },
+  { kind: 'diamond', color: '#e8b04b', label: 'NC 数据源控制器' },
+  { kind: 'box', color: '#4a5561', label: '楼栋体块（半透明）' },
+  { kind: 'line', color: '#59636d', label: '设备间链路' },
 ];
 
 // 状态文案统一由 api/alertsView.js 的 alertStateLabel() 生成（含 stale_source 语义）

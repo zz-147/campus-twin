@@ -248,7 +248,7 @@ export class ObservabilityPanel {
     const time = item.ts ? formatClock(item.ts / 1000) : '—';
     const eventText = item.event || (item.step ? `第 ${item.step} 步` : 'trace');
     const toolText = item.tool
-      ? `⚙ ${item.tool}`
+      ? `${item.tool}`
       : [item.provider, item.model].filter(Boolean).join('/') || '—';
     return `<button type="button" class="obs-trace-head" aria-expanded="false">
       <span class="obs-trace-time">${escapeHtml(time)}</span>
@@ -332,7 +332,7 @@ export class ObservabilityPanel {
               (event) => `<li class="obs-trace-event-row${event.ok ? '' : ' bad'}">
                 <span class="obs-trace-event-step">#${escapeHtml(String(event.step ?? '?'))}</span>
                 <span class="obs-trace-event-name">${escapeHtml(event.event || 'event')}</span>
-                <span class="obs-trace-event-tool">${event.tool ? escapeHtml(`⚙ ${event.tool}`) : '—'}</span>
+                <span class="obs-trace-event-tool">${event.tool ? escapeHtml(`${event.tool}`) : '—'}</span>
                 <span class="obs-trace-event-latency">${escapeHtml(formatLatency(event.latencyMs))}</span>
                 <span class="obs-trace-event-ok">${event.ok ? '✓' : `✕ ${escapeHtml(event.error || '')}`}</span>
               </li>`,

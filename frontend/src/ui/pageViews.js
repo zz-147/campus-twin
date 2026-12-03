@@ -214,7 +214,7 @@ export class PageViews {
       // AI 解读：后端生成报告时向 Agent 取的“结论 + 风险 + 建议”；没有这段就不渲染
       const aiBlock = ai.summary ? `
         <div class="inspection-ai">
-          <div class="inspection-ai-head">🤖 AI 解读<span class="inspection-ai-engine">${ai.engine === 'llm' ? '大模型' : '规则模板'}</span></div>
+          <div class="inspection-ai-head">AI 解读<span class="inspection-ai-engine">${ai.engine === 'llm' ? '大模型' : '规则模板'}</span></div>
           <div class="inspection-ai-text">${esc(ai.summary)}</div>
           ${(ai.risks || []).length ? `<div class="inspection-ai-label">风险</div>${aiList(ai.risks)}` : ''}
           ${(ai.actions || []).length ? `<div class="inspection-ai-label">建议</div>${aiList(ai.actions)}` : ''}

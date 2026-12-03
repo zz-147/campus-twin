@@ -102,7 +102,7 @@ export class AiPanel {
     if (!this.el.messages) return;
     this.el.messages.innerHTML = `
       <div class="ai-welcome" id="ai-welcome">
-        <div class="ai-welcome-title"><span class="ai-spark">✦</span> AI 运维助手</div>
+        <div class="ai-welcome-title">AI 运维助手</div>
         <p>基于后端实时采集数据 + 大模型，输出<strong>根因分析 / 依据 / 排障步骤 / 建议命令</strong>。</p>
         <p class="ai-welcome-tip">点击上方快捷问题或直接输入；真实模型回答通常需要 20~40 秒，请耐心等待。</p>
       </div>`;
@@ -506,7 +506,7 @@ export class AiPanel {
         toolsEl.classList.remove('hidden');
         const chip = document.createElement('span');
         chip.className = `ai-stream-tool${ok === false ? ' bad' : ''}`;
-        chip.textContent = `⚙ ${name}${elapsedMs ? ` ${Math.round(Number(elapsedMs))}ms` : ''}${
+        chip.textContent = `${name}${elapsedMs ? ` ${Math.round(Number(elapsedMs))}ms` : ''}${
           ok === false ? ' ✕' : ' ✓'
         }`;
         toolsEl.appendChild(chip);
@@ -645,7 +645,7 @@ export class AiPanel {
         <span class="ai-answer-meta" title="provider / model / 本次调用耗时">${escapeHtml(meta)}</span>
         <time class="ai-answer-time">${escapeHtml(formatClock(Date.now() / 1000))}</time>
       </div>
-      ${fallbackNote ? `<div class="ai-fallback-note">⚠ ${escapeHtml(fallbackNote)}</div>` : ''}
+      ${fallbackNote ? `<div class="ai-fallback-note">提示：${escapeHtml(fallbackNote)}</div>` : ''}
       ${extraNote ? `<div class="ai-stream-note">■ ${escapeHtml(extraNote)}</div>` : ''}
       <div class="ai-markdown">${markdownHtml}</div>
       ${this._renderCitations(citations)}
@@ -818,7 +818,7 @@ export class AiPanel {
           : '';
         return `<div class="ai-action-card${danger ? ' danger' : ''}" data-action-id="${id}">
           <div class="ai-action-head">
-            <span class="ai-action-type">${danger ? '⚠ ' : '⚙ '}待确认操作：${escapeHtml(typeLabel)}</span>
+            <span class="ai-action-type">${danger ? '需谨慎：' : ''}待确认操作：${escapeHtml(typeLabel)}</span>
             ${danger ? '<span class="ai-action-danger">危险操作</span>' : '<span class="ai-action-normal">需确认</span>'}
           </div>
           <div class="ai-action-confirm">${escapeHtml(action.confirm_text || '确认执行该操作？')}</div>
@@ -1001,7 +1001,7 @@ export class AiPanel {
         if (verification?.checked) {
           verificationNote = verification.ok
             ? '（已回读后端验证 ✓）'
-            : `（⚠ 回读验证未通过：${verification.detail || '状态与预期不符'}）`;
+            : `（回读验证未通过：${verification.detail || '状态与预期不符'}）`;
         } else if (verification?.detail) {
           verificationNote = `（${verification.detail}）`;
         }

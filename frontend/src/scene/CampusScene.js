@@ -122,8 +122,8 @@ export class CampusScene {
 
   _initScene() {
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x040a14);
-    this.scene.fog = new THREE.Fog(0x040a14, 420, 950);
+    this.scene.background = new THREE.Color(0x0a0d11);
+    this.scene.fog = new THREE.Fog(0x0a0d11, 420, 950);
   }
 
   _initCamera() {
@@ -149,11 +149,11 @@ export class CampusScene {
   }
 
   _initLights() {
-    this.scene.add(new THREE.HemisphereLight(0xa8d8ff, 0x0a1626, 1.35));
-    const keyLight = new THREE.DirectionalLight(0xd6ecff, 2.1);
+    this.scene.add(new THREE.HemisphereLight(0x9fb0c2, 0x0e1116, 1.35));
+    const keyLight = new THREE.DirectionalLight(0xe6e9ee, 2.1);
     keyLight.position.set(180, 280, 160);
     this.scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0x3f7fbf, 0.65);
+    const fillLight = new THREE.DirectionalLight(0x4a5561, 0.65);
     fillLight.position.set(-220, 140, -180);
     this.scene.add(fillLight);
   }
@@ -162,14 +162,14 @@ export class CampusScene {
     // 地面
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(1200, 1000),
-      new THREE.MeshStandardMaterial({ color: 0x0a1422, roughness: 0.95, metalness: 0.1 }),
+      new THREE.MeshStandardMaterial({ color: 0x10141a, roughness: 0.95, metalness: 0.1 }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.2;
     this.scene.add(ground);
 
     // 网格（科技感参考线）
-    const grid = new THREE.GridHelper(1200, 60, 0x24587f, 0x12314f);
+    const grid = new THREE.GridHelper(1200, 60, 0x2a3038, 0x191d23);
     grid.position.y = 0.02;
     grid.material.transparent = true;
     grid.material.opacity = 0.35;
@@ -276,9 +276,9 @@ export class CampusScene {
       const label = makeLabelSprite(pendingBuilding ? `${building.name}（待确认）` : building.name, {
         worldHeight: 10,
         fontSize: 48,
-        color: pendingBuilding ? '#ffe1a1' : '#e2f4ff',
-        accent: pendingBuilding ? '#ffc857' : '#4cc9f0',
-        background: 'rgba(5, 14, 26, 0.86)',
+        color: pendingBuilding ? '#f0d9a8' : '#e8ebf0',
+        accent: pendingBuilding ? '#e2a63d' : '#e2a63d',
+        background: 'rgba(15, 19, 25, 0.86)',
         showDot: false,
       });
       label.userData.isBuildingLabel = true;
@@ -292,7 +292,7 @@ export class CampusScene {
     this.buildingRoot.add(
       new THREE.LineSegments(
         edgeGeometry,
-        new THREE.LineBasicMaterial({ color: 0x6ab4e0, transparent: true, opacity: 0.7 }),
+        new THREE.LineBasicMaterial({ color: 0x8b96a3, transparent: true, opacity: 0.7 }),
       ),
     );
     this._buildingSignature = buildingSignature(this._buildings);
@@ -321,7 +321,7 @@ export class CampusScene {
     this.roadRoot.add(
       new THREE.LineSegments(
         geometry,
-        new THREE.LineBasicMaterial({ color: 0x1f5f8c, transparent: true, opacity: 0.7 }),
+        new THREE.LineBasicMaterial({ color: 0x3a4350, transparent: true, opacity: 0.7 }),
       ),
     );
   }
@@ -513,7 +513,7 @@ export class CampusScene {
     // 所有告警光环共用一个 InstancedMesh（避免每台告警设备一个网格）
     const haloGeometry = new THREE.RingGeometry(3.2, 4.5, 40);
     const haloMaterial = new THREE.MeshBasicMaterial({
-      color: 0xff3b52,
+      color: 0xe05e5e,
       transparent: true,
       opacity: 0.55,
       side: THREE.DoubleSide,
@@ -530,7 +530,7 @@ export class CampusScene {
     this.selectionRing = new THREE.Mesh(
       new THREE.RingGeometry(4.1, 5.2, 48),
       new THREE.MeshBasicMaterial({
-        color: 0x5fe0ff,
+        color: 0xe8b04b,
         transparent: true,
         opacity: 0.9,
         side: THREE.DoubleSide,
@@ -700,7 +700,7 @@ export class CampusScene {
         new THREE.Vector3(to.x, to.y, to.z),
       ]);
       const material = new THREE.LineBasicMaterial({
-        color: link.up === false ? 0xff5266 : 0x2f86c4,
+        color: link.up === false ? 0xe05e5e : 0x2f86c4,
         transparent: true,
         opacity: link.up === false ? 0.9 : 0.5,
       });
@@ -851,15 +851,15 @@ export class CampusScene {
 
     const roleColor = (hop, index) => {
       const role = String(hop.role || '').toLowerCase();
-      if (role === 'source') return 0x38e08a;
-      if (role === 'destination') return 0xffc857;
-      return index % 2 === 0 ? 0x4cc9f0 : 0x7d7bff;
+      if (role === 'source') return 0x45b37f;
+      if (role === 'destination') return 0xe2a63d;
+      return index % 2 === 0 ? 0xe2a63d : 0x6e7883;
     };
     const roleColorCss = (hop) => {
       const role = String(hop.role || '').toLowerCase();
-      if (role === 'source') return '#38e08a';
-      if (role === 'destination') return '#ffc857';
-      return '#4cc9f0';
+      if (role === 'source') return '#45b37f';
+      if (role === 'destination') return '#e2a63d';
+      return '#e2a63d';
     };
 
     // 路径点抬高到楼体上方，段间加抬升中点形成平滑弧线
@@ -884,7 +884,7 @@ export class CampusScene {
     const glowTube = new THREE.Mesh(
       new THREE.TubeGeometry(curve, 96, 2.1, 10, false),
       new THREE.MeshBasicMaterial({
-        color: 0x1f6fbf,
+        color: 0x4a5561,
         transparent: true,
         opacity: 0.28,
         blending: THREE.AdditiveBlending,
@@ -897,7 +897,7 @@ export class CampusScene {
     const tube = new THREE.Mesh(
       new THREE.TubeGeometry(curve, 96, 0.72, 10, false),
       new THREE.MeshBasicMaterial({
-        color: 0x4cc9f0,
+        color: 0xe2a63d,
         transparent: true,
         opacity: 0.85,
         blending: THREE.AdditiveBlending,
@@ -958,8 +958,8 @@ export class CampusScene {
         worldHeight: 3.4,
         fontSize: 34,
         accent: roleColorCss(hop),
-        color: '#f2fbff',
-        background: 'rgba(4, 14, 24, 0.82)',
+        color: '#f2f4f7',
+        background: 'rgba(15, 19, 25, 0.82)',
       });
       // 相邻 hop 标签上下错开，避免同一楼栋内多个编号互相重叠
       label.position.set(point.x, point.y + 7.2 + (index % 2) * 4.6, point.z);
@@ -980,7 +980,7 @@ export class CampusScene {
       const breakRing = new THREE.Mesh(
         new THREE.RingGeometry(4.4, 5.8, 40),
         new THREE.MeshBasicMaterial({
-          color: 0xff3b52,
+          color: 0xe05e5e,
           transparent: true,
           opacity: 0.95,
           side: THREE.DoubleSide,
@@ -996,7 +996,7 @@ export class CampusScene {
       const breakBeam = new THREE.Mesh(
         new THREE.CylinderGeometry(0.5, 0.5, 46, 8),
         new THREE.MeshBasicMaterial({
-          color: 0xff3b52,
+          color: 0xe05e5e,
           transparent: true,
           opacity: 0.22,
           blending: THREE.AdditiveBlending,
@@ -1009,8 +1009,8 @@ export class CampusScene {
       const breakLabel = makeLabelSprite(`✕ 断点 · ${this._pathBreakpoint.device}`, {
         worldHeight: 4.1,
         fontSize: 36,
-        accent: '#ff5266',
-        color: '#ffe1e5',
+        accent: '#e05e5e',
+        color: '#e8c9cc',
         background: 'rgba(52, 8, 14, 0.92)',
       });
       breakLabel.position.set(lastPoint.x, lastPoint.y + 15, lastPoint.z);
@@ -1026,7 +1026,7 @@ export class CampusScene {
         const breakTube = new THREE.Mesh(
           new THREE.TubeGeometry(breakCurve, 32, 0.9, 8, false),
           new THREE.MeshBasicMaterial({
-            color: 0xff3b52,
+            color: 0xe05e5e,
             transparent: true,
             opacity: 0.75,
             blending: THREE.AdditiveBlending,
