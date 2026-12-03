@@ -322,10 +322,10 @@ export class TopologyDesigner {
     const controls = document.createElement('div');
     controls.className = 'canvas-zoom';
     controls.innerHTML = `
-      <button type="button" data-zoom="out" title="缩小">−</button>
+      <button type="button" data-zoom="out" title="缩小" aria-label="缩小画布">−</button>
       <span id="zoom-label">100%</span>
-      <button type="button" data-zoom="in" title="放大">＋</button>
-      <button type="button" data-zoom="fit" title="复位视图">⌂</button>`;
+      <button type="button" data-zoom="in" title="放大" aria-label="放大画布">＋</button>
+      <button type="button" data-zoom="fit" title="复位视图" aria-label="复位视图">⌂</button>`;
     wrap.appendChild(controls);
     controls.addEventListener('click', (event) => {
       const btn = event.target.closest('[data-zoom]');

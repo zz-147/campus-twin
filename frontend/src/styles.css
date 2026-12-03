@@ -4872,3 +4872,100 @@ body.panel-dragging #scene-root canvas {
   border-color: rgba(220, 120, 120, 0.5);
   color: #f0b9b9;
 }
+
+
+/* ==========================================================================
+   UI/UX Pro Max 通行规则（无障碍 / 触控 / 动效偏好 / 响应式）
+   ========================================================================== */
+
+/* P1 键盘焦点环：所有可交互控件可见（琥珀 = 主题强调色） */
+:focus-visible {
+  outline: 2px solid #e2a63d;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* P2 触控目标：缩放/迷你按钮 24px -> 32px（WCAG Target Size） */
+.canvas-zoom button {
+  width: 32px;
+  height: 32px;
+}
+
+.stat-gear {
+  min-width: 28px;
+  min-height: 28px;
+}
+
+/* P6 弱化文字对比度：#6b7684 -> #7d8896（深底 4.5:1+） */
+:root {
+  --muted: #7d8896;
+}
+
+/* P7 动效偏好：系统开启"减少动态效果"时关闭所有动画/过渡 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* P5 响应式：面板不压 3D 场景
+   ≤1500：右侧坞与告警面板收窄，顶栏次要指标隐藏 */
+@media (max-width: 1500px) {
+  .topbar .stat-item:nth-last-child(-n + 4) .stat-value {
+    font-size: 15px;
+  }
+  .alerts-panel {
+    width: 300px;
+  }
+  .right-dock {
+    width: 300px;
+  }
+}
+
+/* ≤1320：顶栏允许换行，次要 KPI（数据来源/告警通知文字段）收缩 */
+@media (max-width: 1320px) {
+  /* 次要 KPI 隐藏（数据仍可通过悬停 tooltip / 其它页面查看），保证顶栏单行不与面板重叠 */
+  .topbar .stat-secondary {
+    display: none;
+  }
+  .alerts-panel {
+    width: 280px;
+  }
+  .right-dock {
+    width: 280px;
+  }
+}
+
+/* ≤1180：左右面板改为半透明浮层（不遮挡时自动隐藏交互面），底部导航图标化 */
+@media (max-width: 1180px) {
+  .side-nav .nav-btn span,
+  .side-nav .nav-group {
+    display: none;
+  }
+  .side-nav {
+    width: 56px;
+  }
+  .alerts-panel {
+    width: 260px;
+    opacity: 0.96;
+  }
+  .right-dock {
+    width: 260px;
+    opacity: 0.96;
+  }
+}
+
+/* ≤980：大屏退化为"告警面板 + 场景"模式，右侧坞默认收起 */
+@media (max-width: 980px) {
+  .right-dock {
+    display: none;
+  }
+  .topbar .stat-item .stat-label {
+    font-size: 10px;
+  }
+}
