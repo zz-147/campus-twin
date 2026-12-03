@@ -102,3 +102,110 @@ export function makeDraggable(el, handle, { storageKey = null, disabled = null }
     event.preventDefault();
   });
 }
+
+/**
+ * 浮层面板拖拽调大小：右下角把手，宽度/高度独立拖动，持久化到 localStorage。
+ *
+ * - 约束：min 260×180；max 视口 60%（且不越过顶栏下缘）；
+ * - 双击把手恢复默认尺寸（CSS 定义）；
+ * - 与 makeDraggable 互不干扰（分别管位置与尺寸）。
+ */
+export function makeResizable(el, { storageKey = null, gripClass = 'panel-resize-grip' } = {}) {
+  if (!el) return;
+
+  const MIN_W = 260;
+  const MIN_H = 180;
+  const TOP_SAFE = 80; // 顶栏 72px + 8px
+
+  const clampSize = (width, height) => {
+    const maxW = Math.max(MIN_W, window.innerWidth * 0.6);
+    const maxH = Math.max(MIN_H, window.innerHeight - TOP_SAFE - 8);
+    return [
+      Math.min(Math.max(width, MIN_W), Math.round(maxW)),
+      Math.min(Math.max(height, MIN_H), Math.round(maxH)),
+    ];
+  };
+
+  const applySize = (width, height) => {
+    const [w, h] = clampSize(width, height);
+    el.style.width = `${w}px`;
+    el.style.height = `${h}px`;
+    // 内容上限（如 max-height:36vh）会钳住显式高度——拖拽时解除，上限由 clampSize 接管
+    el.style.maxHeight = 'none';
+    el.style.bottom = 'auto';
+  };
+
+  const reset = () => {
+    el.style.width = '';
+    el.style.height = '';
+    el.style.maxHeight = '';
+    el.style.bottom = '';
+    if (storageKey) {
+      try {
+        localStorage.removeItem(storageKey);
+      } catch {
+        /* 忽略 */
+      }
+    }
+  };
+
+  // 恢复上次调整的尺寸（夹进当前视口）
+  if (storageKey) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      if (saved && Number.isFinite(saved.width) && Number.isFinite(saved.height)) {
+        applySize(saved.width, saved.height);
+      }
+    } catch {
+      /* 忽略坏数据 */
+    }
+  }
+
+  const grip = document.createElement('div');
+  grip.className = gripClass;
+  grip.title = '拖动调整大小（双击复位）';
+  grip.setAttribute('aria-label', '调整面板大小');
+  el.appendChild(grip);
+
+  grip.addEventListener('dblclick', reset);
+  grip.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.stopPropagation();
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const rect = el.getBoundingClientRect();
+    const originW = rect.width;
+    const originH = rect.height;
+    let resizing = false;
+
+    const onMove = (moveEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!resizing) {
+        if (Math.hypot(dx, dy) < 3) return;
+        resizing = true;
+        document.body.classList.add('panel-dragging');
+      }
+      applySize(originW + dx, originH + dy);
+      moveEvent.preventDefault();
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.classList.remove('panel-dragging');
+      if (resizing && storageKey) {
+        try {
+          localStorage.setItem(
+            storageKey,
+            JSON.stringify({ width: el.offsetWidth, height: el.offsetHeight }),
+          );
+        } catch {
+          /* 忽略 */
+        }
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  });
+}

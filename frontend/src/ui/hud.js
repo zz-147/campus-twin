@@ -13,7 +13,7 @@
 import { STATUS_META } from '../api/normalize.js';
 import { alertStateLabel } from '../api/alertsView.js';
 import { clamp, escapeHtml, formatClock, formatDateTime, formatPercent } from './format.js';
-import { makeDraggable } from './draggable.js';
+import { makeDraggable, makeResizable } from './draggable.js';
 
 const LEGEND_ITEMS = [
   { kind: 'dot', color: STATUS_META.managed.css, label: '已纳管 / 在线（Managed）' },
@@ -193,6 +193,8 @@ export class Hud {
     makeDraggable(el.alertsPanel, el.alertsPanel?.querySelector('.panel-head'), {
       storageKey: 'campus-pos-alerts',
     });
+    makeResizable(el.alertsPanel, { storageKey: 'alertsPanelSize' });
+    makeResizable(el.rightDock, { storageKey: 'rightDockSize' });
     makeDraggable(el.rightDock, document.getElementById('dock-grip'), {
       storageKey: 'campus-pos-dock',
       disabled: () =>
@@ -476,11 +478,15 @@ export class Hud {
     const last = points[points.length - 1]?.count ?? 0;
     host.innerHTML = `
       <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
+        <line x1="0" y1="${(height - 5 - (max / max) * (height - 12)).toFixed(1)}"
+          x2="${width}" y2="${(height - 5 - (max / max) * (height - 12)).toFixed(1)}"
+          class="trend-grid"/>
+        <text x="4" y="10" class="alert-trend-max">峰值 ${max}</text>
         <polygon class="alert-trend-area" points="0,${height} ${coords.join(' ')} ${width},${height}"/>
         <polyline class="alert-trend-line" points="${coords.join(' ')}" fill="none"
           stroke-width="1.6" stroke-linejoin="round"/>
       </svg>
-      <span class="alert-trend-label">24h 告警 ${total} 条 · 点击放大</span>`;
+      <span class="alert-trend-label">24h 告警 ${total} 条 · 峰值 ${max} · 点击放大</span>`;
     host.title = '点击放大查看近 24 小时告警趋势';
     host.classList.remove('hidden');
   }
@@ -507,13 +513,20 @@ export class Hud {
     }
     const width = 880;
     const height = 380;
-    const padLeft = 46;
+    const padLeft = 52;
     const padRight = 18;
     const padTop = 26;
     const padBottom = 40;
     const innerW = width - padLeft - padRight;
     const innerH = height - padTop - padBottom;
-    const max = Math.max(...points.map((point) => point.count), 1);
+    const rawMax = Math.max(...points.map((point) => point.count), 1);
+    // 纵轴取"整齐"的上界（1/2/5×10^k），刻度数值才是可读的整数
+    const pow = 10 ** Math.floor(Math.log10(rawMax));
+    const niceMax = Math.min(
+      [1, 2, 5, 10].map((m) => m * pow).find((v) => v >= rawMax),
+      Math.max(Math.ceil(rawMax / (pow / 2)) * (pow / 2), 1),
+    );
+    const max = niceMax;
     const step = innerW / (points.length - 1);
     const coords = points.map((point, index) => {
       const x = (padLeft + index * step).toFixed(1);
@@ -535,17 +548,21 @@ export class Hud {
           `<text x="${(padLeft + index * step).toFixed(1)}" y="${height - 14}" text-anchor="middle" class="trend-axis">${timeLabel(point.t)}</text>`,
       )
       .join('');
-    const grid = [0.25, 0.5, 0.75]
+    const grid = [0, 0.25, 0.5, 0.75, 1]
       .map((ratio) => {
         const y = (padTop + innerH - innerH * ratio).toFixed(1);
-        return `<line x1="${padLeft}" y1="${y}" x2="${width - padRight}" y2="${y}" class="trend-grid"/>`;
+        const count = Math.round(max * ratio);
+        return (
+          `<line x1="${padLeft}" y1="${y}" x2="${width - padRight}" y2="${y}" class="trend-grid"/>` +
+          `<text x="${padLeft - 8}" y="${Number(y) + 4}" text-anchor="end" class="trend-axis">${count}</text>`
+        );
       })
       .join('');
     host.innerHTML = `
       <div class="trend-box">
         <div class="trend-head">
           <strong>最近 24 小时告警趋势</strong>
-          <span>共 ${total} 条 · 峰值 ${max} 条/桶</span>
+          <span>共 ${total} 条 · 峰值 ${rawMax} 条/桶 · 纵轴一格 ${Math.round(max / 4)} 条</span>
           <button type="button" class="trend-close">✕ 关闭</button>
         </div>
         <svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">
