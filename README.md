@@ -230,7 +230,7 @@ campus-twin/
 ├─ docs/             设计/实验/演示/总结文档
 ├─ tools/            NC 探针、一键初始化、故障监控脚本
 ├─ data/raw/         NC API 真实响应样本
-├─ pt/               Packet Tracer 工程（campus-final.pkt）
+├─ pt/               Packet Tracer 工程归档（campus-final.pkt 等阶段基线；当前工作拓扑在 PT saves 目录）
 └─ logs/             运行日志
 ```
 
