@@ -18,7 +18,10 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
-from app.agent.rag.index import tokenize
+from app.agent.rag.index import strip_urls, tokenize
+
+#: 持久化文件格式版本（嵌入方式变了就升版，旧文件拒绝加载）
+_STORE_VERSION = 2
 
 
 class EmbedderProtocol(Protocol):
@@ -64,7 +67,10 @@ class HashEmbedder:
         for token, weight in self._features(text):
             digest = hashlib.sha1(token.encode("utf-8")).hexdigest()
             index = int(digest[:8], 16) % self.dim
-            vector[index] += float(weight)
+            # 带符号哈希：语料近万个特征挤在几百维里，碰撞不可避免；全正向叠加会让
+            # 任意两段文本都带正相似度（不相关的块也有 0.2~0.3），符号位让碰撞在期望上抵消
+            sign = -1.0 if int(digest[8], 16) < 8 else 1.0
+            vector[index] += sign * float(weight)
         norm = math.sqrt(sum(value * value for value in vector))
         if norm > 0:
             vector = [value / norm for value in vector]
@@ -97,10 +103,12 @@ class InMemoryVectorStore:
     # ---- 写 ----
     def add(self, chunks: Sequence[Dict[str, Any]]) -> None:
         for chunk in chunks or []:
-            text = "%s %s %s" % (
-                chunk.get("title") or "",
-                chunk.get("section") or "",
-                chunk.get("text") or "",
+            text = strip_urls(
+                "%s %s %s" % (
+                    chunk.get("title") or "",
+                    chunk.get("section") or "",
+                    chunk.get("text") or "",
+                )
             )
             self._chunks.append(dict(chunk))
             self._vectors.append(self.embedder.embed(text))
@@ -132,7 +140,7 @@ class InMemoryVectorStore:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         payload: Dict[str, Any] = {
-            "version": 1,
+            "version": _STORE_VERSION,
             "dim": int(getattr(self.embedder, "dim", 384)),
             "embedder": type(self.embedder).__name__,
             "chunks": self._chunks,
@@ -145,6 +153,12 @@ class InMemoryVectorStore:
     def load(self, path: Path) -> None:
         with open(str(Path(path)), "r", encoding="utf-8") as handle:
             payload = json.load(handle)
+        if int(payload.get("version") or 0) != _STORE_VERSION:
+            # 2 = 带符号哈希；旧文件里的向量与现在的查询向量不同系，混用会得到错误的相似度
+            raise ValueError(
+                "向量库文件版本 %s 与当前 %s 不一致：请用当前代码重建向量库"
+                % (payload.get("version"), _STORE_VERSION)
+            )
         self.embedder = HashEmbedder(int(payload.get("dim") or 384))
         self._chunks = [dict(item) for item in payload.get("chunks") or []]
         self._vectors = [list(map(float, vec)) for vec in payload.get("vectors") or []]

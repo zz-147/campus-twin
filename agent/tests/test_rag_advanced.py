@@ -148,20 +148,28 @@ def test_eval_metrics_small_fixture() -> None:
         {"id": "q1", "category": "配置", "query": "trunk vlan", "gold_ids": ["g1"]},
         {"id": "q2", "category": "配置", "query": "trunk config", "gold_ids": ["g2"]},
     ]
-    metrics = evaluate_retrieval(specs, chunks, mode="bm25", doc_level=False)
+    metrics = evaluate_retrieval(specs, chunks, mode="bm25")
     assert metrics["queries"] == 2
-    assert 0.0 <= metrics["recall_at_5"] <= 1.0
-    assert 0.0 <= metrics["mrr"] <= 1.0
+    # 相关判定按主题：g1/g2 同属 D1，命中任意一个都算命中
+    assert metrics["recall_at_5"] == 1.0
+    assert metrics["mrr"] == 1.0
     assert 0.0 <= metrics["citation_precision"] <= 1.0
     assert metrics["citation_traceability"] == 1.0
     assert 0.0 <= metrics["faithfulness"] <= 1.0
-    assert _gold_document_keys({"gold_ids": ["K-CFG-CORE3650-S03"]}) >= {
-        "K-CFG-CORE3650-S03", "K-CFG-CORE3650", "CFG-CORE3650",
-    }
+    assert metrics["no_hit_rate"] == 0.0
+    assert _gold_document_keys({"gold_ids": ["K-CFG-CORE3650-S03"]}) == {"CFG-CORE3650"}
     assert _is_relevant(
         {"id": "K-CFG-CORE3650-F001", "doc_id": "CFG-CORE3650"},
         {"gold_ids": ["K-CFG-CORE3650-S03"]},
-        doc_level=True,
+    )
+    # 核心整段块与它拆出来的章节块是同一主题
+    assert _is_relevant(
+        {"id": "K-RB-PORT-DOWN", "doc_id": "LEGACY-K-RB-PORT-DOWN"},
+        {"gold_ids": ["K-RB-PORT-DOWN-S02"]},
+    )
+    assert not _is_relevant(
+        {"id": "K-CFG-CORE3650-S03", "doc_id": "CFG-CORE3650"},
+        {"gold_ids": ["K-TOPO-PORTMAP-S01"]},
     )
 
 
@@ -182,6 +190,16 @@ def test_eval_rag_full_report(tmp_path: Path) -> None:
         assert 0.0 <= metrics["citation_precision"] <= 1.0, mode
         assert metrics["citation_traceability"] == 1.0, mode
         assert 0.0 <= metrics["faithfulness"] <= 1.0, mode
+    # 线上配置（含无命中门槛）单列：无关问题必须全部判无命中
+    runtime = loaded["runtime"]
+    assert runtime["gate"] is True
+    assert runtime["negative_queries"] >= 10
+    assert runtime["false_positive_rate"] == 0.0, runtime["false_positives"]
+    assert set(runtime["gate_margins"]["thresholds"]) == {
+        "min_bm25", "min_coverage", "min_title_coverage", "min_strong_bm25",
+    }
+    assert loaded["relevance"].startswith("topic")
+    assert loaded["embedding"]["signed"] is True
     assert len(EVAL_QUERIES) >= 40
 
 

@@ -11,25 +11,36 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from app.agent.rag.index import BM25LiteIndex, normalize, query_token_weights
+from app.agent.rag.index import BM25LiteIndex, normalize, query_token_weights, strip_urls
 from app.agent.rag.vector_store import HashEmbedder, InMemoryVectorStore
 
 #: 运行时 no-hit 门槛（与 retriever.MIN_SCORE 对齐）
 DEFAULT_MIN_BM25_SCORE = 10.0
 #: 查询词覆盖率门槛：语料扩到仓库文档规模后，弱相关词交集（bm25 10~28）也会过线，
-#: 需要同时满足词覆盖。实测（2026-11-29，407 chunk）：有效查询正文覆盖 ≥0.5
-#: 或标题覆盖 ≥0.3；无关查询两者都达不到（正文 ≤0.44 且标题 0）。
+#: 需要同时满足词覆盖。有效查询正文覆盖 ≥0.5 或标题覆盖 ≥0.3；无关查询两者都
+#: 达不到。查询侧剔除跨词碎片 bigram 后复测（2026-12-05，318 chunk / 19 条无关问题）：
+#: 无关查询正文覆盖 ≤0.35、标题 ≤0.24，全部判无命中；靠覆盖过线的有效查询最低 0.52。
 DEFAULT_MIN_COVERAGE = 0.5
 DEFAULT_MIN_TITLE_COVERAGE = 0.3
 #: 强词法匹配通道：诊断型查询（带设备名/楼栋名等专名）的正确块覆盖率可能只有
-#: 0.34~0.46（查询词多、块短）。无关查询最高 28.6，有效查询最低 35~40（语料
-#: 随仓库文档增删会漂移，阈值要留 6+ 分边际——40 就被漂移翻转过一次）。
+#: 0.34~0.46（查询词多、块短）。无关查询最高 20.3，需要这条通道的有效查询最低 35~40
+#: （语料随仓库文档增删会漂移，阈值要留 6+ 分边际——40 就被漂移翻转过一次）。
 DEFAULT_MIN_STRONG_BM25 = 35.0
+
+_ASCII_LETTER_RE = re.compile(r"[a-z]")
 
 #: RRF 常数
 RRF_K = 60
+
+
+def _collapse_families(hits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """同一主题只留一条（核心整段块顶替它的章节片段）；见 corpus.collapse_families。"""
+    from app.agent.rag.corpus import collapse_families  # 延迟导入：corpus 依赖 app.config
+
+    return collapse_families(hits)
 
 
 def _rrf_fuse(rankings: Sequence[Sequence[Dict[str, Any]]], k: int = RRF_K) -> List[Dict[str, Any]]:
@@ -54,7 +65,7 @@ def _coverage(query: str, text: str) -> float:
     weights = query_token_weights(query)
     if not weights:
         return 0.0
-    lowered = str(text or "").lower()
+    lowered = strip_urls(str(text or "")).lower()
     total = sum(weights.values()) or 1.0
     matched = sum(weight for token, weight in weights.items() if token in lowered)
     return min(1.0, matched / total)
@@ -146,6 +157,20 @@ class HybridSearcher:
             hit["rank"] = index
         return hits
 
+    def _names_unknown_anchor(self, query: str) -> bool:
+        """查询点名的英文标识符（≥3 字符、含字母）在语料词表里一个都找不到。
+
+        “xyzzy 不存在的问题”“CUDA 是什么”这类库外概念，只靠“存在/问题”这些
+        通用词就能凑出 0.5+ 的覆盖率；点名的东西库里没有，就不该只凭通用词过线。
+        只要有一个标识符在库里（“2960 的 bpdufilter 怎么配”）就不触发。
+        """
+        anchors = [
+            token
+            for token in query_token_weights(query)
+            if token.isascii() and len(token) >= 3 and _ASCII_LETTER_RE.search(token)
+        ]
+        return bool(anchors) and all(self.bm25.df(token) == 0 for token in anchors)
+
     def search(
         self,
         query: str,
@@ -183,9 +208,11 @@ class HybridSearcher:
                     hit["score"] = hit.get("hybrid_score")
         if filter_min_bm25:
             bm25_by_id = {str(hit.get("id")): float(hit.get("bm25_score") or 0.0) for hit in bm25_hits}
+            unknown_anchor = self._names_unknown_anchor(query)
             filtered: List[Dict[str, Any]] = []
             for hit in hits:
-                if float(bm25_by_id.get(str(hit.get("id")), 0.0)) < self.min_bm25_score:
+                bm25 = float(bm25_by_id.get(str(hit.get("id")), 0.0))
+                if bm25 < self.min_bm25_score:
                     continue
                 # 双通道词覆盖门槛：正文覆盖（查询词确实大量出现在该块）或
                 # 标题覆盖（关键主题词命中标题）。单看正文会误杀"词不在块里
@@ -202,13 +229,13 @@ class HybridSearcher:
                 title_cov = _coverage(query, str(chunk.get("title") or ""))
                 hit.setdefault("coverage", round(float(body_cov), 6))
                 hit.setdefault("title_coverage", round(float(title_cov), 6))
-                if (
-                    body_cov >= self.min_coverage
-                    or title_cov >= self.min_title_coverage
-                    or float(bm25_by_id.get(str(hit.get("id")), 0.0)) >= self.min_strong_bm25
+                if bm25 >= self.min_strong_bm25 or (
+                    not unknown_anchor
+                    and (body_cov >= self.min_coverage or title_cov >= self.min_title_coverage)
                 ):
                     filtered.append(hit)
             hits = filtered
+        hits = _collapse_families(hits)
         for index, hit in enumerate(hits[:top_k], start=1):
             hit["rank"] = index
         return hits[:top_k]

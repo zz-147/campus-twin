@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List
 
 #: 内置知识库分块（title/source/text 均为中文，id 稳定用于 citation [K1]..）
@@ -313,6 +314,57 @@ def _build_section_chunks(documents: List[Dict[str, Any]]) -> List[Dict[str, Any
 
 #: 默认（章节切分）语料：原有 18 块 + 扩展语料，共 100+ 块
 KNOWLEDGE_CHUNKS = _build_section_chunks(SOURCE_DOCUMENTS)
+
+#: 18 个核心块里，有 9 个主题后来又在扩展语料里按章节重写了一遍
+#: （K-RB-PORT-DOWN ↔ K-RB-PORT-DOWN-S01/S02）。核心块是整段完整版，章节块是它的
+#: 片段；不处理的话一次检索会用两三个引用位讲同一个知识点。
+_LEGACY_CHUNK_IDS = frozenset(
+    chunk["id"] for chunk in KNOWLEDGE_CHUNKS if chunk["doc_id"].startswith("LEGACY-K-")
+)
+_FAMILY_SUFFIX_RE = re.compile(r"-[SFM]\d+$")
+
+
+def knowledge_family(chunk: Dict[str, Any]) -> str:
+    """知识主题：核心整段块与它的章节块归为同一主题（eval 的相关判定也按这个口径）。"""
+    doc_id = str(chunk.get("doc_id") or "")
+    if doc_id.startswith("LEGACY-K-"):
+        return doc_id[len("LEGACY-K-"):]
+    if doc_id:
+        return doc_id
+    chunk_id = str(chunk.get("id") or "")
+    return _FAMILY_SUFFIX_RE.sub("", chunk_id[2:] if chunk_id.startswith("K-") else chunk_id)
+
+
+def collapse_families(hits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """检索结果里同一主题只留一条：核心整段块顶替它的章节片段（占片段中最靠前的位置）。
+
+    只对「核心块也在结果里」的主题生效；核心块没检索到时章节块照常保留。
+    """
+    present = set()
+    for hit in hits:
+        if str(hit.get("id") or "") in _LEGACY_CHUNK_IDS:
+            present.add(knowledge_family(hit))
+    if not present:
+        return hits
+    result: List[Dict[str, Any]] = []
+    # 主题 -> 第一个章节片段在 result 里的位置；-1 表示整段块已落位、后面的片段都跳过
+    slot_of_family: Dict[str, int] = {}
+    for hit in hits:
+        family = knowledge_family(hit)
+        if family not in present:
+            result.append(hit)
+        elif str(hit.get("id") or "") in _LEGACY_CHUNK_IDS:
+            slot = slot_of_family.get(family, -1)
+            if slot >= 0:
+                result[slot] = hit
+            else:
+                result.append(hit)
+            slot_of_family[family] = -1
+        else:
+            slot = slot_of_family.setdefault(family, len(result))
+            if slot == len(result):  # 该主题的第一个片段：先占位，等整段块来顶替
+                result.append(hit)
+    return result
 
 
 def source_documents() -> List[Dict[str, Any]]:

@@ -5,12 +5,16 @@
 - 3 种 chunking：fixed / section / semantic；
 - 4 种检索配置：BM25 / 向量 / hybrid（RRF）/ hybrid+rerank。
 
-指标：
-- recall@5：top5 内是否命中 gold（gold id 或 gold 关键词）；
+指标（相关判定统一按「知识主题」：命中块与标准答案属于同一主题文档即算相关，
+所以三种 chunking 的数字可以直接比；核心整段块和它的章节块算同一主题）：
+- recall@5：top5 内是否命中 gold（gold id 或 gold 关键词；一条题可以有多个 gold）；
 - MRR：第一个 gold 的倒数排名；
-- 引用准确率：top5 引用中与 gold 相关占比（citation_precision）；
+- 引用准确率：top5 引用中与 gold 同主题的占比（citation_precision）；
 - 引用可溯源率：引用 chunk id 都能在语料中找到（citation_traceability）；
-- faithfulness：引用 chunk 文本对 query 关键实体的覆盖率（启发式，可选接入 LLM judge）。
+- faithfulness：引用 chunk 文本对 query 关键词的覆盖率（启发式，可选接入 LLM judge）。
+
+上面的网格不经过无命中门槛（只比排序）。线上实际配置（默认章节语料 + 门槛）单列在
+``runtime`` 里，并配一组「无关问题应当无命中」的负例（``NEGATIVE_QUERIES``）。
 
 输出：``app/agent/eval/rag_report.json`` + 控制台表格。
 """
@@ -18,24 +22,42 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.agent.rag.chunking import chunk_documents, chunk_stats
-from app.agent.rag.corpus import SOURCE_DOCUMENTS, get_chunks
-from app.agent.rag.hybrid import HybridSearcher
-from app.agent.rag.index import tokenize
+from app.agent.rag.corpus import SOURCE_DOCUMENTS, get_chunks, knowledge_family
+from app.agent.rag.hybrid import (
+    DEFAULT_MIN_BM25_SCORE,
+    DEFAULT_MIN_COVERAGE,
+    DEFAULT_MIN_STRONG_BM25,
+    DEFAULT_MIN_TITLE_COVERAGE,
+    HybridSearcher,
+    _coverage,
+)
+from app.agent.rag.index import fold_yes_no_question, strip_urls, tokenize
 
 ROOT = Path(__file__).resolve().parents[3]
 REPORT_PATH = ROOT / "app" / "agent" / "eval" / "rag_report.json"
 
 STRATEGIES: Tuple[str, ...] = ("fixed", "section", "semantic")
 MODES: Tuple[str, ...] = ("bm25", "vector", "hybrid", "hybrid_rerank")
+RUNTIME_MODE = "hybrid_rerank"
 
-#: 评测 query：48 条，覆盖 6 类；gold_ids 优先，gold_keywords 兜底
+#: 无关问题（线上必须返回空）：除了完全离题的，故意放几条和知识库共用词面的硬负例
+#: （食堂 Wi-Fi、宿舍断电、开机密码、校园 WiFi）——只靠词面交集不该判成有知识
+NEGATIVE_QUERIES: Tuple[str, ...] = (
+    "食堂的 Wi-Fi 密码是多少？", "食堂今天吃什么", "今天天气怎么样", "xyzzy 不存在的问题",
+    "学校校长是谁", "明天会不会下雨", "帮我写一首关于春天的诗", "北京到上海的高铁几点发车",
+    "宿舍晚上几点断电", "校园卡在哪里充值", "学费怎么交", "图书馆几点开门",
+    "怎么重置电脑的开机密码", "食堂的饭菜好吃吗", "校历什么时候放寒假",
+    "学校有哪些社团", "寒假宿舍能住吗", "怎么用手机连接校园 WiFi", "食堂几点开门",
+    "学校运动会什么时候开",
+)
+
+#: 评测 query（条数见 report.queries.count）；gold_ids 可列多个（都是正确答案）
 EVAL_QUERIES: List[Dict[str, Any]] = [
     # 配置（7）
     {"id": "q01", "category": "配置", "query": "2960 上联核心 trunk 怎么配置",
@@ -157,7 +179,7 @@ def build_chunk_sets() -> Dict[str, List[Dict[str, Any]]]:
 
 
 def _query_keywords(query: str) -> List[str]:
-    ascii_tokens, bigrams = tokenize(query)
+    ascii_tokens, bigrams = tokenize(fold_yes_no_question(query))
     keywords: List[str] = []
     for token in ascii_tokens:
         if token.isascii() and len(token) >= 2 and token not in keywords:
@@ -168,46 +190,26 @@ def _query_keywords(query: str) -> List[str]:
     return keywords[:30]
 
 
-def _gold_document_keys(spec: Dict[str, Any]) -> set:
-    """gold chunk id 也映射到所属 doc_id，供 fixed/semantic chunk 集做同文档相关性判断。"""
+def _gold_document_keys(spec: Dict[str, Any], lookup: Optional[Dict[str, Dict[str, Any]]] = None) -> set:
+    """gold 所属的知识主题。gold id 在当前 chunk 集里时按它真实的 doc_id 归主题，
+    不在时（fixed/semantic 集的 id 不同）从 id 推导。"""
     keys = set()
     for chunk_id in spec.get("gold_ids") or []:
-        chunk_id = str(chunk_id)
-        keys.add(chunk_id)
-        keys.add("LEGACY-" + chunk_id)
-        parent, _, suffix = chunk_id.rpartition("-")
-        if parent and re.match(r"^[SFM]\d+$", suffix):
-            keys.add(parent)
-            if parent.startswith("K-"):
-                keys.add(parent[2:])
+        chunk = (lookup or {}).get(str(chunk_id))
+        keys.add(knowledge_family(chunk) if chunk else knowledge_family({"id": str(chunk_id)}))
     return keys
-
-
-def _hit_doc_id(hit: Dict[str, Any]) -> str:
-    doc_id = str(hit.get("doc_id") or "")
-    if doc_id:
-        return doc_id
-    chunk_id = str(hit.get("id") or "")
-    match = re.match(r"^K-(.+)-[SFM]\d+$", chunk_id)
-    return match.group(1) if match else ""
 
 
 def _is_relevant(
     hit: Dict[str, Any],
     spec: Dict[str, Any],
-    doc_level: bool = False,
+    lookup: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> bool:
-    """gold_ids 优先（严格）；fixed/semantic 集允许同文档（chunk id 不同）。"""
-    chunk_id = str(hit.get("id") or "")
-    gold_ids = set(spec.get("gold_ids") or [])
-    if gold_ids:
-        if chunk_id in gold_ids:
-            return True
-        if doc_level:
-            doc_id = _hit_doc_id(hit)
-            if doc_id and doc_id in _gold_document_keys(spec):
-                return True
-        return False
+    """命中块与任一 gold 同主题即相关（三种 chunking 同一口径）。"""
+    gold_families = _gold_document_keys(spec, lookup)
+    if gold_families:
+        chunk = (lookup or {}).get(str(hit.get("id"))) or hit
+        return knowledge_family(chunk) in gold_families
     body = "%s %s %s" % (hit.get("title") or "", hit.get("section") or "", hit.get("text") or "")
     lowered = body.lower()
     return any(str(keyword).lower() in lowered for keyword in (spec.get("gold_keywords") or []))
@@ -217,9 +219,11 @@ def _faithfulness(query: str, hits: Sequence[Dict[str, Any]]) -> float:
     keywords = _query_keywords(query)
     if not keywords:
         return 0.0
-    context = " ".join(
-        "%s %s %s" % (hit.get("title") or "", hit.get("section") or "", hit.get("text") or "")
-        for hit in hits
+    context = strip_urls(
+        " ".join(
+            "%s %s %s" % (hit.get("title") or "", hit.get("section") or "", hit.get("text") or "")
+            for hit in hits
+        )
     ).lower()
     matched = sum(1 for keyword in keywords if keyword.lower() in context)
     return round(matched / float(len(keywords)), 4)
@@ -231,11 +235,11 @@ def evaluate_retrieval(
     mode: str,
     dim: int = 384,
     top_k: int = 5,
-    doc_level: bool = False,
+    filter_min_bm25: bool = False,
 ) -> Dict[str, Any]:
     """对一份 chunk 集 + 一种检索模式计算 recall@5 / MRR / 引用/faithfulness。
 
-    ``doc_level=True``：fixed/semantic chunk id 与 gold section id 不同，按所属 doc 判定相关。
+    ``filter_min_bm25=True`` 时经过线上无命中门槛（网格对比默认关闭，只比排序）。
     """
     searcher = HybridSearcher(chunks, dim=dim)
     chunks_by_id = {str(chunk.get("id")): chunk for chunk in chunks}
@@ -245,6 +249,7 @@ def evaluate_retrieval(
     cited_relevant = 0
     traceable_total = 0
     traceable_hits = 0
+    no_hit = 0
     faithfulness: List[float] = []
     per_query: List[Dict[str, Any]] = []
     for spec in queries:
@@ -252,17 +257,18 @@ def evaluate_retrieval(
             str(spec.get("query") or ""),
             top_k=top_k,
             mode=mode,
-            filter_min_bm25=False,
+            filter_min_bm25=filter_min_bm25,
         )
-        ranks = [index for index, hit in enumerate(hits, start=1) if _is_relevant(hit, spec, doc_level)]
+        ranks = [index for index, hit in enumerate(hits, start=1) if _is_relevant(hit, spec, chunks_by_id)]
         if ranks:
             recall += 1
             reciprocal_ranks.append(1.0 / ranks[0])
         else:
             reciprocal_ranks.append(0.0)
+        no_hit += 0 if hits else 1
         for hit in hits:
             cited_total += 1
-            if _is_relevant(hit, spec, doc_level):
+            if _is_relevant(hit, spec, chunks_by_id):
                 cited_relevant += 1
             traceable_total += 1
             if str(hit.get("id")) in chunks_by_id:
@@ -285,7 +291,106 @@ def evaluate_retrieval(
         "citation_traceability": round(traceable_hits / float(traceable_total), 4) if traceable_total else 0.0,
         "faithfulness": round(sum(faithfulness) / float(total), 4),
         "queries": len(queries),
+        "no_hit_rate": round(no_hit / float(total), 4),
         "per_query": per_query,
+    }
+
+
+def _passing_evidence(
+    query: str, searcher: HybridSearcher, families: Optional[set] = None
+) -> List[Tuple[float, float, float]]:
+    """过了 bm25 下限的块的 (bm25, 正文覆盖, 标题覆盖)；``families`` 非空时只看这些主题。"""
+    lookup = searcher.chunks_by_id
+    evidence: List[Tuple[float, float, float]] = []
+    for hit in searcher.bm25.search(query, top_k=80, min_score=DEFAULT_MIN_BM25_SCORE):
+        chunk = lookup.get(str(hit.get("id"))) or hit
+        if families is not None and knowledge_family(chunk) not in families:
+            continue
+        body = "%s %s %s" % (chunk.get("title") or "", chunk.get("section") or "", chunk.get("text") or "")
+        evidence.append((
+            float(hit.get("score") or 0.0),
+            _coverage(query, body),
+            _coverage(query, str(chunk.get("title") or "")),
+        ))
+    return evidence
+
+
+def evaluate_runtime(
+    chunks: Sequence[Dict[str, Any]],
+    queries: Sequence[Dict[str, Any]],
+    dim: int = 384,
+    top_k: int = 5,
+) -> Dict[str, Any]:
+    """线上配置（默认章节语料 + 无命中门槛）下的表现，以及门槛两侧的余量。"""
+    metrics = evaluate_retrieval(
+        queries, chunks, RUNTIME_MODE, dim=dim, top_k=top_k, filter_min_bm25=True
+    )
+    metrics.pop("per_query", None)
+    searcher = HybridSearcher(chunks, dim=dim)
+    lookup = {str(chunk.get("id")): chunk for chunk in chunks}
+    false_positives = [
+        query for query in NEGATIVE_QUERIES
+        if searcher.search(query, top_k=top_k, mode=RUNTIME_MODE, filter_min_bm25=True)
+    ]
+    # 过线倍数：正文覆盖/正文门槛 与 标题覆盖/标题门槛 的较大者，≥1 表示能靠覆盖率过线
+    def _pass_ratio(evidence: Sequence[Tuple[float, float, float]]) -> float:
+        return max(
+            (
+                max(body_cov / DEFAULT_MIN_COVERAGE, title_cov / DEFAULT_MIN_TITLE_COVERAGE)
+                for _, body_cov, title_cov in evidence
+            ),
+            default=0.0,
+        )
+
+    # 有效侧：gold 没到强匹配线、只能靠覆盖率过线的题，离门槛最近是多少倍
+    relying: List[float] = []
+    for spec in queries:
+        evidence = _passing_evidence(
+            str(spec.get("query") or ""), searcher, _gold_document_keys(spec, lookup)
+        )
+        if evidence and not any(item[0] >= DEFAULT_MIN_STRONG_BM25 for item in evidence):
+            relying.append(_pass_ratio(evidence))
+    # 无关侧：没被库外标识符守卫接住的题，没到强匹配线的块最高能到多少倍
+    # （覆盖率越线的无关题只会出现在守卫名单里）
+    negative_max = {"bm25": 0.0, "body_coverage": 0.0, "title_coverage": 0.0, "pass_ratio": 0.0}
+    guarded: List[str] = []
+    for query in NEGATIVE_QUERIES:
+        below = [
+            item for item in _passing_evidence(query, searcher)
+            if item[0] < DEFAULT_MIN_STRONG_BM25
+        ]
+        if searcher._names_unknown_anchor(query):
+            if _pass_ratio(below) >= 1.0:
+                guarded.append(query)
+            continue
+        for bm25, body_cov, title_cov in below:
+            negative_max["bm25"] = max(negative_max["bm25"], bm25)
+            negative_max["body_coverage"] = max(negative_max["body_coverage"], body_cov)
+            negative_max["title_coverage"] = max(negative_max["title_coverage"], title_cov)
+        negative_max["pass_ratio"] = max(negative_max["pass_ratio"], _pass_ratio(below))
+    return {
+        "mode": RUNTIME_MODE,
+        "gate": True,
+        **metrics,
+        "negative_queries": len(NEGATIVE_QUERIES),
+        "false_positive_rate": round(len(false_positives) / float(len(NEGATIVE_QUERIES) or 1), 4),
+        "false_positives": false_positives,
+        # 语料增删后重跑：relying_on_coverage.min_pass_ratio 要保持在 1 以上并且留出余量，
+        # negative_max.pass_ratio 要保持在 1 以下（守卫名单之外）
+        "gate_margins": {
+            "thresholds": {
+                "min_bm25": DEFAULT_MIN_BM25_SCORE,
+                "min_coverage": DEFAULT_MIN_COVERAGE,
+                "min_title_coverage": DEFAULT_MIN_TITLE_COVERAGE,
+                "min_strong_bm25": DEFAULT_MIN_STRONG_BM25,
+            },
+            "relying_on_coverage": {
+                "queries": len(relying),
+                "min_pass_ratio": round(min(relying, default=0.0), 3),
+            },
+            "negative_max": {key: round(value, 4) for key, value in negative_max.items()},
+            "unknown_identifier_guarded": guarded,
+        },
     }
 
 
@@ -301,11 +406,8 @@ def run_evaluation(
     strategies: Dict[str, Any] = {}
     for strategy, chunks in chunk_sets.items():
         configs: Dict[str, Any] = {}
-        doc_level = strategy != "section"
         for mode in MODES:
-            configs[mode] = evaluate_retrieval(
-                specs, chunks, mode, dim=dim, doc_level=doc_level
-            )
+            configs[mode] = evaluate_retrieval(specs, chunks, mode, dim=dim)
             configs[mode].pop("per_query", None)  # report 里保留汇总，避免过大
         strategies[strategy] = {
             "stats": chunk_stats(chunks),
@@ -324,6 +426,7 @@ def run_evaluation(
     report: Dict[str, Any] = {
         "generated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
         "engine": "pure-stdlib-hash-embedding-bm25-rrf-rerank",
+        "relevance": "topic（命中块与 gold 同一主题文档即算相关；核心整段块与其章节块同主题）",
         "corpus": {
             "documents": len(SOURCE_DOCUMENTS),
             "default_chunks": len(get_chunks()),
@@ -337,12 +440,14 @@ def run_evaluation(
         "embedding": {
             "type": "feature_hashing",
             "dim": dim,
+            "signed": True,
             "neural": False,
             "reason": "本机 pip/代理受限，无法安装 torch/sentence-transformers/chromadb/faiss，且不能联网下载模型；接口已预留 Chroma/FAISS/BGE",
         },
         "strategies": strategies,
         "best_strategy": best_strategy,
         "configs": strategies[best_strategy]["configs"],
+        "runtime": evaluate_runtime(chunk_sets["section"], specs, dim=dim),
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
     }
     target = Path(report_path) if report_path else REPORT_PATH
@@ -395,6 +500,15 @@ def print_report(report: Dict[str, Any]) -> None:
             % (mode, m["recall_at_5"], m["mrr"], m["citation_precision"],
                m["citation_traceability"], m["faithfulness"])
         )
+    runtime = report["runtime"]
+    print(
+        "线上配置（默认章节语料 + 无命中门槛）：recall@5=%.3f MRR=%.3f 无命中率=%.3f | "
+        "无关问题误命中 %d/%d"
+        % (
+            runtime["recall_at_5"], runtime["mrr"], runtime["no_hit_rate"],
+            len(runtime["false_positives"]), runtime["negative_queries"],
+        )
+    )
     print("报告：%s" % report.get("report_path", REPORT_PATH))
     print("=" * 92)
 

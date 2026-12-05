@@ -414,7 +414,7 @@ def _category_metrics(results: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]
 # --------------------------------------------------------------------------- #
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="campus-twin AI 运维 Agent 38 场景评测（默认 mock 离线）"
+        description="campus-twin AI 运维 Agent 42 场景评测（默认 mock 离线）"
     )
     parser.add_argument(
         "--provider",
