@@ -181,6 +181,39 @@ class TestRouting:
         assert decision.rule == "incident"
         assert decision.action_hint is None
 
+    @pytest.mark.parametrize("question,hint", [
+        ("把 1 号故障单解决掉，结论是主机已重新上线", "resolve_incident"),
+        ("帮我解决故障单 #3", "resolve_incident"),
+        ("把故障单 #3 标记为解决", "resolve_incident"),
+        ("故障单 #3 处理完成了", "resolve_incident"),
+        ("帮我把 3 号故障单标记解决，好吗", "resolve_incident"),
+        ("把 2 号故障单关了", "close_incident"),
+    ])
+    def test_incident_colloquial_verbs(self, question: str, hint: str) -> None:
+        decision = route_question(question)
+        assert decision.rule == "incident", question
+        assert decision.action_hint == hint, question
+        # 只派给运维角色：“重新上线”里的“新上线”不能把接入侦察也拉进来
+        assert [role for role, _ in decision.plan] == ["ops"], question
+
+    @pytest.mark.parametrize("question", [
+        "故障单 #3 解决了吗",
+        "这个故障单谁能解决",
+        "谁解决了故障单 3",
+        "请帮我看看这个故障单是谁解决的",
+        "故障单 3 能不能解决",
+    ])
+    def test_resolve_questions_are_not_actions(self, question: str) -> None:
+        decision = route_question(question)
+        assert decision.rule == "incident", question
+        assert decision.action_hint is None, question
+
+    def test_reonline_is_not_a_new_device(self) -> None:
+        decision = route_question("主机已重新上线了")
+        assert "recon" not in [role for role, _ in decision.plan]
+        # 真的新设备照常进侦察
+        assert [role for role, _ in route_question("新上线的设备有哪些").plan] == ["recon"]
+
     def test_capability_and_current_value_queries(self) -> None:
         for question in ("平台能下发什么", "NC 支持哪些变更", "当前的 ntp 是什么", "syslog 现在指向哪"):
             decision = route_question(question)
@@ -357,6 +390,28 @@ class TestIncidentCards:
         result = run_role("认领最新的故障单", backend)
         assert result.actions == []
         assert "没有未处理的故障单" in result.answer
+
+    def test_resolve_carries_resolution_text(self) -> None:
+        result = run_role("把 1 号故障单解决掉，结论是主机已重新上线", ops_backend())
+        action = result.actions[0]
+        assert action.type == "resolve_incident" and action.params["incident_id"] == 1
+        assert action.params["note"] == "主机已重新上线"
+        assert "处理结论：主机已重新上线" in action.confirm_text
+        # 没说结论时用默认说明
+        plain = run_role("把故障单 #2 标记解决", ops_backend()).actions[0]
+        assert plain.params["note"] == "由 AI 助手按用户指示标记解决"
+
+    def test_named_incident_outside_unresolved_list_explains_status(self) -> None:
+        # #3 已解决：不能再次“标记解决”，要如实说它现在的状态，而不是笼统说“没有未处理的故障单”
+        result = run_role("把 3 号故障单标记解决", ops_backend())
+        assert result.actions == []
+        assert "图书馆断网" in result.answer and "已解决" in result.answer and "不能解决" in result.answer
+        assert "没有未处理的故障单" not in result.answer
+
+    def test_named_incident_not_found(self) -> None:
+        result = run_role("认领故障单 #99", ops_backend())
+        assert result.actions == []
+        assert "找不到编号 #99" in result.answer
 
 
 # --------------------------------------------------------------------------- #

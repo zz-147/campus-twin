@@ -58,6 +58,8 @@ _TOPOLOGY_PLAN_OBJECTS = ("拓扑", "组网", "校园网", "网络结构", "网�
 
 _RECON_WORDS = ("新设备", "发现新设备", "发现设备", "新接入", "新加的", "新上线",
                 "待确认的新设备", "pending", "加到场景", "加入场景", "加进场景")
+#: “主机已重新上线”里的“新上线”不是说有新设备，匹配前先摘掉
+_NOT_RECON_PHRASES = ("重新上线", "重新接入")
 #: W15：场景设备删除（删除/移除/撤销 + 设备/场景/刚加…）
 _SCENE_DELETE_VERBS = ("删除", "删掉", "移除", "撤销", "去掉", "清掉", "清理", "清除")
 _SCENE_DELETE_SPECIFIC = (
@@ -115,9 +117,19 @@ _INCIDENT_CREATE_WORDS = ("新建", "创建", "建一个", "建一张", "提一�
 _INCIDENT_ASSIGN_WORDS = ("分给", "分配给", "指派", "派给", "转给", "责任人")
 _INCIDENT_ACK_WORDS = ("认领", "我来处理", "我来跟", "接单", "开始处理", "处理一下")
 _INCIDENT_NOTE_WORDS = ("备注", "记一下", "补充说明", "补充一句")
-_INCIDENT_RESOLVE_WORDS = ("标记解决", "标记为已解决", "已修复", "修好了", "处理完", "解决了",
-                           "设为已解决", "置为已解决")
-_INCIDENT_CLOSE_WORDS = ("关闭", "关掉", "结单")
+#: 明确的“标记解决”说法；其余说法（解决了 / 解决掉 / 把…解决）在疑问句里不算动作
+_INCIDENT_RESOLVE_EXPLICIT = (
+    "标记解决", "标记已解决", "标记为已解决", "标记为解决",
+    "设为已解决", "置为已解决", "设为解决", "置为解决",
+)
+_INCIDENT_RESOLVE_WORDS = _INCIDENT_RESOLVE_EXPLICIT + (
+    "已修复", "修好了", "处理完", "处理完成", "解决了", "解决掉", "结案",
+)
+#: “把 3 号故障单解决”“帮我解决故障单”——“解决”单独出现时要有祈使/处置语境才算动作
+_INCIDENT_RESOLVE_RE = re.compile(r"(?:把|将|帮我|帮忙|请|麻烦|给我|现在)[^，。；;]{0,14}解决")
+#: “故障单 3 解决了吗”“这个故障单谁能解决”是在问，不是让平台去改
+_INCIDENT_QUESTION_WORDS = ("谁", "吗", "呢", "是不是", "能否", "能不能")
+_INCIDENT_CLOSE_WORDS = ("关闭", "关掉", "关了", "结单")
 
 
 @dataclass
@@ -266,9 +278,13 @@ def _match_scene_delete(text: str) -> Optional[Tuple[str, str, str]]:
 
 
 def _match_recon(text: str) -> Optional[Tuple[str, str, str]]:
-    if _contains_any(text, _RECON_WORDS):
+    # “主机已重新上线”里的“新上线”不是说有新设备，匹配前先摘掉
+    probe = text
+    for phrase in _NOT_RECON_PHRASES:
+        probe = probe.replace(phrase, "")
+    if _contains_any(probe, _RECON_WORDS):
         return "recon", "recon_keyword", None
-    if "发现" in text and "设备" in text:
+    if "发现" in probe and "设备" in probe:
         return "recon", "recon_discover", None
     return None
 
@@ -388,6 +404,8 @@ def _match_incident(text: str) -> Optional[Tuple[str, str, str]]:
         text, ("请", "帮我", "帮忙", "执行", "立即", "立刻", "现在把", "麻烦")
     ):
         return "ops", "incident_query", None
+    asking = _contains_any(text, _INCIDENT_QUESTION_WORDS)
+    explicit_resolve = _contains_any(text, _INCIDENT_RESOLVE_EXPLICIT)
     for words, hint in (
         (_INCIDENT_CREATE_WORDS, "create_incident"),
         (_INCIDENT_ASSIGN_WORDS, "assign_incident"),
@@ -396,8 +414,13 @@ def _match_incident(text: str) -> Optional[Tuple[str, str, str]]:
         (_INCIDENT_RESOLVE_WORDS, "resolve_incident"),
         (_INCIDENT_CLOSE_WORDS, "close_incident"),
     ):
+        if hint == "resolve_incident" and asking and not explicit_resolve:
+            continue
         if _contains_any(text, words):
             return "ops", "incident", hint
+    # “把 3 号故障单解决”“帮我解决故障单”：光一个“解决”要有处置语境才算动作
+    if not asking and _INCIDENT_RESOLVE_RE.search(text):
+        return "ops", "incident", "resolve_incident"
     return "ops", "incident", None
 
 

@@ -18,6 +18,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.agent.roles.base import ActionDraft, BaseRole, RoleContext, RoleResult
+from app.agent.routing import _match_incident
 
 #: 确定性提取用
 _IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
@@ -145,7 +146,23 @@ class OpsRole(BaseRole):
             )
 
         if target is None:
-            lines.append("- 当前没有未处理的故障单，没有可{}的对象。".format(_hint_verb(hint)))
+            wanted = _named_incident_id(question)
+            if wanted is not None:
+                # 指名的那张单不在“未处理”里：按全量（工具上限 100 条）再查一次，如实说明它现在的状态
+                all_env = ctx.call_tool(self.toolkit, "get_incidents", {"limit": 100})
+                all_data = all_env.get("data") if all_env.get("ok") else None
+                named = _find_incident(list((all_data or {}).get("incidents") or []), wanted)
+                if named is None:
+                    lines.append("- 找不到编号 #{} 的故障单，没有生成操作。".format(wanted))
+                else:
+                    lines.append("- 故障单 #{}「{}」当前是「{}」，不能{}；没有生成操作。".format(
+                        wanted,
+                        named.get("title") or "",
+                        _INCIDENT_STATUS_LABELS.get(str(named.get("status")), str(named.get("status"))),
+                        _hint_verb(hint),
+                    ))
+            else:
+                lines.append("- 当前没有未处理的故障单，没有可{}的对象。".format(_hint_verb(hint)))
             lines.append("- " + _metrics_line(metrics))
             return self._finish(ctx, started, "\n".join(lines), data={"incidents": incidents})
 
@@ -188,11 +205,12 @@ class OpsRole(BaseRole):
                 ),
             ))
         elif hint == "resolve_incident":
+            resolution = _resolution_text(question)
             actions.append(ActionDraft(
                 type="resolve_incident",
-                params={"incident_id": incident_id, "note": "由 AI 助手按用户指示标记解决"},
-                confirm_text="将把故障单 #{id}「{title}」标记为已解决（{status} → 已解决），确认执行？".format(
-                    id=incident_id, title=title, status=status
+                params={"incident_id": incident_id, "note": resolution},
+                confirm_text="将把故障单 #{id}「{title}」标记为已解决（{status} → 已解决），处理结论：{note}。确认执行？".format(
+                    id=incident_id, title=title, status=status, note=resolution
                 ),
             ))
         elif hint == "close_incident":
@@ -347,20 +365,14 @@ _INCIDENT_WORD_RE = re.compile(r"故障单|工单|incident")
 
 
 def _guess_hint(text: str) -> Optional[str]:
-    """规则路由没给 hint 时的兜底：只判断"是不是故障单请求"，其余按变更查询处理。"""
-    if _INCIDENT_WORD_RE.search(text):
-        for words, hint in (
-            (("分给", "分配给", "指派", "派给", "转给", "责任人"), "assign_incident"),
-            (("认领", "接单", "我来处理"), "ack_incident"),
-            (("备注", "记一下", "补充"), "add_incident_note"),
-            (("标记解决", "已解决", "修好了", "处理完"), "resolve_incident"),
-            (("关闭", "关掉", "结单"), "close_incident"),
-            (("新建", "创建", "建一个", "报障"), "create_incident"),
-        ):
-            if any(word in text for word in words):
-                return hint
-        return "incident_query"
-    return None
+    """规则路由没给 hint 时的兜底：只判断"是不是故障单请求"，其余按变更查询处理。
+
+    动作词的口径直接复用路由里的 ``_match_incident``，避免两处词表各说各话。
+    """
+    if not _INCIDENT_WORD_RE.search(text):
+        return None
+    matched = _match_incident(text)
+    return matched[2] if matched else "incident_query"
 
 
 def _ipv4s(text: str) -> List[str]:
@@ -451,14 +463,36 @@ def _first_group(match: "re.Match[str]") -> Optional[str]:
 
 def _pick_incident(incidents: List[Dict[str, Any]], question: str) -> Optional[Dict[str, Any]]:
     """按问题里的编号选故障单；没给编号就取最新的一条未处理单。"""
-    match = _INCIDENT_ID_RE.search(question)
-    if match:
-        wanted = _first_group(match)
-        for item in incidents:
-            if str(item.get("id")) == str(wanted):
-                return item
-        return None
+    wanted = _named_incident_id(question)
+    if wanted is not None:
+        return _find_incident(incidents, wanted)
     return incidents[0] if incidents else None
+
+
+def _named_incident_id(question: str) -> Optional[str]:
+    """问题里指名的故障单编号（#3 / 故障单 3 / 3 号故障单）；没指名返回 None。"""
+    match = _INCIDENT_ID_RE.search(question or "")
+    return _first_group(match) if match else None
+
+
+def _find_incident(incidents: List[Dict[str, Any]], wanted: str) -> Optional[Dict[str, Any]]:
+    for item in incidents:
+        if str(item.get("id")) == str(wanted):
+            return item
+    return None
+
+
+#: “结论是主机已重新上线”“原因：端口被拔”→ 处理结论
+_RESOLUTION_LEAD_RE = re.compile(r"(?:处理结论|结论|原因|因为)[是为：:]\s*([^，,。；;]{2,80})")
+
+
+def _resolution_text(question: str) -> str:
+    """标记解决时带给后端的处理结论；用户没说结论就用默认说明。"""
+    match = _RESOLUTION_LEAD_RE.search(question or "")
+    if not match:
+        return "由 AI 助手按用户指示标记解决"
+    text = match.group(1).strip(" ：:，,。")
+    return text[:120] or "由 AI 助手按用户指示标记解决"
 
 
 def _pick_change(changes: List[Dict[str, Any]], question: str) -> Optional[Dict[str, Any]]:
