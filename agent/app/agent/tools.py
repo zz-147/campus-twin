@@ -476,7 +476,7 @@ def build_tool_specs() -> List[Dict[str, Any]]:
                 "name": "search_knowledge",
                 "description": (
                     "W12：检索本项目内置知识库（设备配置模板/IP-VLAN 拓扑规划/故障 runbook/"
-                    "项目约束），仅返回知识库原文，不联网、不编造。用于回答配置方法、规划参数、"
+                    "项目约束/官方文档出处），仅返回知识库原文，不联网、不编造。用于回答配置方法、规划参数、"
                     "故障处置步骤、项目约束等问题；命中会带 [K1].. 引用编号。"
                 ),
                 "parameters": {

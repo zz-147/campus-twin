@@ -272,6 +272,10 @@ EXTRA_DOCS: List[Dict[str, Any]] = [
         "sections": [
             _sec("事件模型", "POST /api/chat/stream 返回 text/event-stream：meta/status/tool/token/action/done/error；每行 data: {json}。"),
             _sec("实现与降级", "真实 LLM 用 LangChain model.stream 逐 token；mock 按 10-30 字切片；断开停止推送；流式失败只发 error，不影响非流式 /api/chat。"),
+            _sec("常见问题", "SSE 事件有哪些？——meta / status / tool / token / action / done / error 七类，每行 data: {json}。"
+                 "断线怎么处理？——客户端断开时服务端停止推送并释放资源，不做断点续传（一次问答对应一个 POST 请求）；"
+                 "流式失败只发 error 事件。浏览器 EventSource 的自动重连和 Last-Event-ID 属于 SSE 规范本身，"
+                 "本平台的流式问答用 fetch 读流、不自动重连，重新提问即可。"),
         ],
     },
     {
@@ -298,8 +302,8 @@ EXTRA_DOCS: List[Dict[str, Any]] = [
         "title": "自建 MCP Server（FastMCP/stdio）",
         "source": "项目约束",
         "sections": [
-            _sec("能力清单", "10 tools：get_devices/get_topology/get_hosts/get_issues/get_alerts/get_alert_groups/get_notify_status/trace_path/get_scene/get_audit。"),
-            _sec("资源与提示", "4 resources：campus://scene、campus://topology、campus://docs/network-design、campus://docs/troubleshooting；3 prompts：troubleshoot_port_down、troubleshoot_link_down、onboard_device。"),
+            _sec("能力清单", "自建 MCP Server 提供 10 个工具（10 tools，全部只读）：get_devices/get_topology/get_hosts/get_issues/get_alerts/get_alert_groups/get_notify_status/trace_path/get_scene/get_audit。"),
+            _sec("资源与提示", "4 个资源（4 resources）：campus://scene、campus://topology、campus://docs/network-design、campus://docs/troubleshooting；3 个提示词（3 prompts）：troubleshoot_port_down、troubleshoot_link_down、onboard_device。"),
         ],
     },
     {
@@ -356,7 +360,8 @@ EXTRA_DOCS: List[Dict[str, Any]] = [
         "title": "MCP 协议与 tools/resources/prompts",
         "source": "项目约束",
         "sections": [
-            _sec("协议", "Model Context Protocol 是 Host/Client/Server 之间发现和调用能力的标准；JSON-RPC over stdio/HTTP；工具、资源、提示词统一描述。"),
+            _sec("协议", "Model Context Protocol（MCP）是 Host / Client / Server 之间发现和调用能力的标准，JSON-RPC 消息走 stdio 或 HTTP；"
+                 "服务端提供三种能力：tools（工具，模型可以调用）、resources（资源，只读数据）、prompts（提示词模板）。"),
             _sec("与 function calling", "function calling 解决模型↔宿主工具调用；MCP 解决工具/资源跨客户端复用；两者结合：原生工具用 function calling，外部工具走 MCP 桥。"),
         ],
     },

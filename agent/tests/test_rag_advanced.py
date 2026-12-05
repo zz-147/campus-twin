@@ -43,7 +43,7 @@ def test_corpus_has_100_plus_chunks_and_schema() -> None:
         assert chunk["text"].strip()
         assert int(chunk["length"]) == len(chunk["text"])
     sources = {chunk["source"] for chunk in chunks}
-    assert sources == {"设备配置模板", "校园网络拓扑设计", "故障 runbook", "项目约束"}
+    assert sources == {"设备配置模板", "校园网络拓扑设计", "故障 runbook", "项目约束", "官方文档"}
     # 原 18 个核心 chunk 保持不变（search_knowledge 兼容）
     legacy = next(chunk for chunk in chunks if chunk["id"] == "K-CFG-2960-UPLINK")
     assert "switchport mode trunk" in legacy["text"]

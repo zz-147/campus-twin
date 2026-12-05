@@ -1,34 +1,36 @@
 {
-  "generated_at": "2026-12-05T15:05:00",
+  "generated_at": "2026-12-05T22:37:09",
   "engine": "pure-stdlib-hash-embedding-bm25-rrf-rerank",
+  "relevance": "topic（命中块与 gold 同一主题文档即算相关；核心整段块与其章节块同主题）",
   "corpus": {
-    "documents": 82,
-    "default_chunks": 316,
+    "documents": 89,
+    "default_chunks": 363,
     "strategies": {
       "fixed": {
-        "count": 593,
-        "avg_length": 217.2,
+        "count": 734,
+        "avg_length": 219.8,
         "min_length": 2,
         "max_length": 240
       },
       "section": {
-        "count": 316,
-        "avg_length": 345.3,
+        "count": 363,
+        "avg_length": 375.3,
         "min_length": 44,
-        "max_length": 1244
+        "max_length": 1388
       },
       "semantic": {
-        "count": 488,
-        "avg_length": 252.6,
+        "count": 619,
+        "avg_length": 256.5,
         "min_length": 22,
         "max_length": 1112
       }
     }
   },
   "queries": {
-    "count": 50,
+    "count": 87,
     "categories": [
       "MCP",
+      "官方文档",
       "拓扑",
       "故障",
       "真实运维",
@@ -41,133 +43,146 @@
   "embedding": {
     "type": "feature_hashing",
     "dim": 384,
+    "signed": true,
     "neural": false,
     "reason": "本机 pip/代理受限，无法安装 torch/sentence-transformers/chromadb/faiss，且不能联网下载模型；接口已预留 Chroma/FAISS/BGE"
   },
   "strategies": {
     "fixed": {
       "stats": {
-        "count": 593,
-        "avg_length": 217.2,
+        "count": 734,
+        "avg_length": 219.8,
         "min_length": 2,
         "max_length": 240
       },
       "configs": {
         "bm25": {
-          "recall_at_5": 0.84,
-          "mrr": 0.6867,
-          "citation_precision": 0.228,
+          "recall_at_5": 0.9425,
+          "mrr": 0.8356,
+          "citation_precision": 0.4598,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6862,
-          "queries": 50
+          "faithfulness": 0.6741,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "vector": {
-          "recall_at_5": 0.62,
-          "mrr": 0.4447,
-          "citation_precision": 0.148,
+          "recall_at_5": 0.7816,
+          "mrr": 0.5973,
+          "citation_precision": 0.2943,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6182,
-          "queries": 50
+          "faithfulness": 0.6293,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "hybrid": {
-          "recall_at_5": 0.78,
-          "mrr": 0.5703,
-          "citation_precision": 0.196,
+          "recall_at_5": 0.9425,
+          "mrr": 0.7513,
+          "citation_precision": 0.4115,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6686,
-          "queries": 50
+          "faithfulness": 0.6651,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "hybrid_rerank": {
-          "recall_at_5": 0.8,
-          "mrr": 0.6347,
-          "citation_precision": 0.208,
+          "recall_at_5": 0.954,
+          "mrr": 0.8121,
+          "citation_precision": 0.4529,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6755,
-          "queries": 50
+          "faithfulness": 0.6686,
+          "queries": 87,
+          "no_hit_rate": 0.0
         }
       }
     },
     "section": {
       "stats": {
-        "count": 316,
-        "avg_length": 345.3,
+        "count": 363,
+        "avg_length": 375.3,
         "min_length": 44,
-        "max_length": 1244
+        "max_length": 1388
       },
       "configs": {
         "bm25": {
-          "recall_at_5": 0.86,
-          "mrr": 0.715,
-          "citation_precision": 0.172,
+          "recall_at_5": 0.9885,
+          "mrr": 0.933,
+          "citation_precision": 0.4069,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6902,
-          "queries": 50
+          "faithfulness": 0.6828,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "vector": {
-          "recall_at_5": 0.9,
-          "mrr": 0.7023,
-          "citation_precision": 0.18,
+          "recall_at_5": 0.908,
+          "mrr": 0.7877,
+          "citation_precision": 0.2897,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6738,
-          "queries": 50
+          "faithfulness": 0.6545,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "hybrid": {
-          "recall_at_5": 0.92,
-          "mrr": 0.7097,
-          "citation_precision": 0.184,
+          "recall_at_5": 1.0,
+          "mrr": 0.9004,
+          "citation_precision": 0.3632,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6688,
-          "queries": 50
+          "faithfulness": 0.6848,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "hybrid_rerank": {
-          "recall_at_5": 0.94,
-          "mrr": 0.7043,
-          "citation_precision": 0.188,
+          "recall_at_5": 1.0,
+          "mrr": 0.9243,
+          "citation_precision": 0.3862,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6837,
-          "queries": 50
+          "faithfulness": 0.6872,
+          "queries": 87,
+          "no_hit_rate": 0.0
         }
       }
     },
     "semantic": {
       "stats": {
-        "count": 488,
-        "avg_length": 252.6,
+        "count": 619,
+        "avg_length": 256.5,
         "min_length": 22,
         "max_length": 1112
       },
       "configs": {
         "bm25": {
-          "recall_at_5": 0.98,
-          "mrr": 0.8197,
-          "citation_precision": 0.32,
+          "recall_at_5": 0.9885,
+          "mrr": 0.9119,
+          "citation_precision": 0.5034,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6972,
-          "queries": 50
+          "faithfulness": 0.6799,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "vector": {
-          "recall_at_5": 0.9,
-          "mrr": 0.81,
-          "citation_precision": 0.28,
+          "recall_at_5": 0.908,
+          "mrr": 0.769,
+          "citation_precision": 0.3793,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6629,
-          "queries": 50
+          "faithfulness": 0.6513,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "hybrid": {
-          "recall_at_5": 0.92,
-          "mrr": 0.8133,
-          "citation_precision": 0.3,
+          "recall_at_5": 0.977,
+          "mrr": 0.8782,
+          "citation_precision": 0.4621,
           "citation_traceability": 1.0,
-          "faithfulness": 0.679,
-          "queries": 50
+          "faithfulness": 0.6776,
+          "queries": 87,
+          "no_hit_rate": 0.0
         },
         "hybrid_rerank": {
-          "recall_at_5": 0.92,
-          "mrr": 0.7817,
-          "citation_precision": 0.316,
+          "recall_at_5": 0.977,
+          "mrr": 0.8956,
+          "citation_precision": 0.4782,
           "citation_traceability": 1.0,
-          "faithfulness": 0.679,
-          "queries": 50
+          "faithfulness": 0.6728,
+          "queries": 87,
+          "no_hit_rate": 0.0
         }
       }
     }
@@ -175,37 +190,76 @@
   "best_strategy": "section",
   "configs": {
     "bm25": {
-      "recall_at_5": 0.86,
-      "mrr": 0.715,
-      "citation_precision": 0.172,
+      "recall_at_5": 0.9885,
+      "mrr": 0.933,
+      "citation_precision": 0.4069,
       "citation_traceability": 1.0,
-      "faithfulness": 0.6902,
-      "queries": 50
+      "faithfulness": 0.6828,
+      "queries": 87,
+      "no_hit_rate": 0.0
     },
     "vector": {
-      "recall_at_5": 0.9,
-      "mrr": 0.7023,
-      "citation_precision": 0.18,
+      "recall_at_5": 0.908,
+      "mrr": 0.7877,
+      "citation_precision": 0.2897,
       "citation_traceability": 1.0,
-      "faithfulness": 0.6738,
-      "queries": 50
+      "faithfulness": 0.6545,
+      "queries": 87,
+      "no_hit_rate": 0.0
     },
     "hybrid": {
-      "recall_at_5": 0.92,
-      "mrr": 0.7097,
-      "citation_precision": 0.184,
+      "recall_at_5": 1.0,
+      "mrr": 0.9004,
+      "citation_precision": 0.3632,
       "citation_traceability": 1.0,
-      "faithfulness": 0.6688,
-      "queries": 50
+      "faithfulness": 0.6848,
+      "queries": 87,
+      "no_hit_rate": 0.0
     },
     "hybrid_rerank": {
-      "recall_at_5": 0.94,
-      "mrr": 0.7043,
-      "citation_precision": 0.188,
+      "recall_at_5": 1.0,
+      "mrr": 0.9243,
+      "citation_precision": 0.3862,
       "citation_traceability": 1.0,
-      "faithfulness": 0.6837,
-      "queries": 50
+      "faithfulness": 0.6872,
+      "queries": 87,
+      "no_hit_rate": 0.0
     }
   },
-  "elapsed_ms": 7991.1
+  "runtime": {
+    "mode": "hybrid_rerank",
+    "gate": true,
+    "recall_at_5": 1.0,
+    "mrr": 0.9301,
+    "citation_precision": 0.4601,
+    "citation_traceability": 1.0,
+    "faithfulness": 0.6683,
+    "queries": 87,
+    "no_hit_rate": 0.0,
+    "negative_queries": 20,
+    "false_positive_rate": 0.0,
+    "false_positives": [],
+    "gate_margins": {
+      "thresholds": {
+        "min_bm25": 10.0,
+        "min_coverage": 0.5,
+        "min_title_coverage": 0.3,
+        "min_strong_bm25": 35.0
+      },
+      "relying_on_coverage": {
+        "queries": 18,
+        "min_pass_ratio": 1.079
+      },
+      "negative_max": {
+        "bm25": 21.2389,
+        "body_coverage": 0.3412,
+        "title_coverage": 0.2353,
+        "pass_ratio": 0.7843
+      },
+      "unknown_identifier_guarded": [
+        "xyzzy 不存在的问题"
+      ]
+    }
+  },
+  "elapsed_ms": 14481.4
 }

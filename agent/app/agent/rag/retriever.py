@@ -171,7 +171,7 @@ def no_hit_answer(question: str) -> str:
     return "\n".join(
         [
             "## 知识库无相关内容",
-            "- 在内置知识库（设备配置模板 / IP-VLAN 规划 / 故障 runbook / 项目约束）中"
+            "- 在内置知识库（设备配置模板 / IP-VLAN 规划 / 故障 runbook / 项目约束 / 官方文档）中"
             "没有检索到与「%s」相关的资料。" % (question or "").strip(),
             "- 我不会编造密码、配置或参数；可以补充资料后再检索，或改用实时工具查询网络状态。",
         ]

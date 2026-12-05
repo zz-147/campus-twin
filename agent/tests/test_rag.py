@@ -50,9 +50,10 @@ def test_corpus_integrity() -> None:
             "校园网络拓扑设计",
             "故障 runbook",
             "项目约束",
+            "官方文档",
         )
     sources = {chunk["source"] for chunk in chunks}
-    assert sources == {"设备配置模板", "校园网络拓扑设计", "故障 runbook", "项目约束"}
+    assert sources == {"设备配置模板", "校园网络拓扑设计", "故障 runbook", "项目约束", "官方文档"}
     # 关键事实存在（来自 docs/校园网络拓扑设计.md）
     corpus_text = " ".join(chunk["text"] for chunk in chunks)
     for fact in ("192.168.20.0/24", "VLAN10", "Core-3650", "trunk"):

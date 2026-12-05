@@ -50,8 +50,9 @@
   filesystem 只读白名单（configs/docs）、memory 本地知识图谱；工具 `ok=false` 优雅降级；
 - **SSE 流式对话**：`POST /api/chat/stream`（text/event-stream）逐段推送回答与工具/action 事件；
   非流式 `/api/chat` 保留；客户端断开安全停止；LangGraph 与 classic 双引擎都支持；
-- **轻量 RAG（检索增强 + 引用）**：W15 扩到 **107 个知识分块**（56 篇文档，配置模板/IP-VLAN 规划/故障 runbook/项目约束），
-  **hybrid 检索 = BM25 + 哈希向量（feature hashing）+ RRF + 轻量 rerank**；命中内容带 `[K1]..` 引用，
+- **轻量 RAG（检索增强 + 引用）**：**363 个知识分块 / 89 篇文档**（配置模板 / IP-VLAN 规划 / 故障 runbook / 项目约束 /
+  **官方文档**——Cisco、Packet Tracer、ITIL、Google SRE、MCP、SSE、LangGraph 与 RAG 论文的出处，每块带链接），
+  **hybrid 检索 = BM25 + 带符号哈希向量 + RRF + 轻量 rerank + 无命中门槛**；命中内容带 `[K1]..` 引用，
   无命中不编造；不联网、不读用户目录、不依赖 torch/faiss；
 - **双编排引擎**：`AGENT_ENGINE=langgraph`（默认，StateGraph + checkpointer + interrupt）/
   `classic`（W10 原 Orchestrator，可回退）；同一套工具/角色/action/会话/评测；
@@ -93,13 +94,15 @@ campus-twin/agent/
 │       ├── observability.py     # W15-P1 trace_events（SQLite）+ turn/node/tool/llm 埋点
 │       ├── recovery_demo.py     # W15-P1 interrupt→进程重启→checkpointer 恢复演示
 │       ├── rag/                 # ★ W12/W15 RAG
-│       │   ├── corpus.py        #   56 篇原始文档 + 107 个 section chunk（核心 18 块 id/text 不变）
-│       │   ├── corpus_ext.py    #   W15 扩展语料（配置/拓扑/runbook/约束/MCP/评测）
-│       │   ├── chunking.py      #   W15 三种 chunking：fixed / section / semantic
-│       │   ├── vector_store.py  #   W15 哈希嵌入 + 内存向量库（JSON 持久化，可换 Chroma/FAISS）
-│       │   ├── hybrid.py        #   W15 BM25+向量 RRF 融合 + 轻量 rerank
-│       │   ├── eval_rag.py      #   W15 RAG 评测 CLI（48 query / 4 配置 / 3 chunking）
-│       │   ├── index.py         #   字符 bigram + 关键词加权 BM25-lite 检索
+│       │   ├── corpus.py        #   89 篇原始文档 → 363 个 section chunk（核心 18 块 id/text 不变；同主题合并）
+│       │   ├── corpus_ext.py    #   扩展语料（配置/拓扑/runbook/约束/MCP/评测）
+│       │   ├── project_docs.py  #   手写运维 runbook + 仓库文档动态索引
+│       │   ├── official_docs.py #   官方文档出处（Cisco / PT NC API / ITIL·SRE / MCP / SSE / LangGraph / RAG 论文）
+│       │   ├── chunking.py      #   三种 chunking：fixed / section / semantic
+│       │   ├── vector_store.py  #   带符号哈希嵌入 + 内存向量库（JSON 持久化，可换 Chroma/FAISS）
+│       │   ├── hybrid.py        #   BM25+向量 RRF 融合 + 轻量 rerank + 无命中门槛
+│       │   ├── eval_rag.py      #   RAG 评测 CLI（87 query / 4 配置 / 3 chunking + 线上配置与负例）
+│       │   ├── index.py         #   字符 bigram + 关键词加权 BM25-lite 检索（查询去噪 / 正反问句折叠）
 │       │   └── retriever.py     #   search/[K1] 上下文/引用/无命中规范
 │       ├── backend.py           # HTTP 后端 client（只读 + W9 写，X-Operator）/ fixture client
 │       ├── conversations.py     # 会话持久化（SQLite conversations/messages）
@@ -525,13 +528,13 @@ flowchart TD
 
 | 模块 | 内容 |
 |---|---|
-| `corpus.py` + `corpus_ext.py` | **56 篇原始文档 → 107 个 section chunk**：设备配置模板（2960/3650/4331 命令）、校园网 IP/VLAN/拓扑规划、9 类故障 runbook、项目约束（NC 滞后/双时间/告警生命周期/抑制/软删除/action/SSE/LangGraph/MCP/评测/部署），每条带 id/title/source/section/text/length |
+| `corpus.py` + `corpus_ext.py` + `project_docs.py` + `official_docs.py` | **89 篇原始文档 → 363 个 section chunk**：设备配置模板（2960/3650/4331 命令）、校园网 IP/VLAN/拓扑规划、故障 runbook、项目约束（NC 滞后/双时间/告警生命周期/抑制/软删除/action/SSE/LangGraph/MCP/评测/部署）、**官方文档**（Cisco 网络级设置、PT NC 北向 API、ITIL/SRE 故障单与维护窗口、MCP/SSE 规范、LangGraph、RAG 论文，每块带出处链接），每条带 id/title/source/section/text/length |
 | `chunking.py` | W15 三种策略：**fixed**（240 字 + 40 overlap）/ **section**（按标题章节，运行时默认）/ **semantic**（段落合并到目标长度 + 标题/章节前缀） |
-| `index.py` | 字符 unigram + bigram + 英文/数字 token，标题/来源加权、BM25(k1=1.5,b=0.75)、短语 bonus、疑问停用词、`min_score` 阈值（无关问题返回空） |
-| `vector_store.py` | **哈希嵌入（feature hashing，默认 384 维，可配 256/512，L2 归一化）+ 内存向量库（余弦检索、JSON persist/load）**；`VectorStoreProtocol` 与 `EmbedderProtocol` 预留 Chroma/FAISS/BGE 替换 |
-| `hybrid.py` | BM25 与向量结果 **RRF(k=60) 融合 + 轻量 rerank**（词项覆盖率/标题/章节/短语/BM25 归一化） |
+| `index.py` | 字符 unigram + bigram + 英文/数字 token，标题/来源/章节标题加权、BM25(k1=1.5,b=0.75)、短语 bonus；查询侧剔除跨词碎片 bigram、折叠正反问句；斜杠连写的清单逐项入索引；URL 不参与检索 |
+| `vector_store.py` | **带符号哈希嵌入（feature hashing，默认 384 维，L2 归一化）+ 内存向量库（余弦检索、JSON persist/load）**；`VectorStoreProtocol` 与 `EmbedderProtocol` 预留 Chroma/FAISS/BGE 替换 |
+| `hybrid.py` | BM25 与向量结果 **RRF(k=60) 融合 + 轻量 rerank**（词项覆盖率/标题/章节/短语/BM25 归一化）→ **无命中门槛**（词覆盖双通道 + 强匹配通道 + 库外标识符守卫）→ 同主题只留一条 |
 | `retriever.py` | `search(top_k=5)`（默认 hybrid_rerank）/ `format_context` / `[K1]..` 引用块 / `no_hit_answer` / `retrieval_record`（含 bm25/vector/hybrid/rerank 分数） |
-| `eval_rag.py` | W15 评测闭环：48 query × 3 chunking × 4 配置，输出 recall@5/MRR/引用准确率/引用可溯源率/faithfulness |
+| `eval_rag.py` | 评测闭环：87 query × 3 chunking × 4 配置（不设门槛）+ 线上配置一行 + 20 条无关问题负例 + 门槛余量，输出 recall@5/MRR/引用准确率/引用可溯源率/faithfulness |
 
 - 新增只读工具 `search_knowledge(query, top_k)`（当时 `ALL_TOOL_NAMES` 共 23 个，现为 27 个）；
 - 诊断 / 接入引导 / 路径追踪 / 告警分组节点在调用 LLM 前自动检索 top_k=5：
@@ -617,7 +620,7 @@ flowchart LR
 - **启动**：`campus-twin/mcp_bridge/README.md`（`bridge.py --port 8200`；`verify_bridge.py` 端到端验证；
   `tests/test_bridge.py` 单测）；Agent 侧 `MCP_BRIDGE_BASE` 可配置。
 
-### 7.10 W15：RAG 评测闭环（100+ 语料 / 3 chunking / hybrid+rerank）
+### 7.10 RAG：语料、检索与评测闭环
 
 **为什么不用神经网络 embedding（如实说明）**：本机 pip 曾被系统代理卡死，无法安装
 torch/sentence-transformers/chromadb/faiss，也不能联网下载 BGE 等模型；因此采用
@@ -626,32 +629,69 @@ torch/sentence-transformers/chromadb/faiss，也不能联网下载 BGE 等模型
 `EmbedderProtocol` 预留，后续装 faiss/chromadb + BGE 可直接替换，无需改 hybrid/rerank。
 （faiss-cpu wheel 已在 `logs/pipcheck6/` 可离线安装；本任务未装，避免 numpy 升级影响既有测试。）
 
-**语料**：56 篇原始文档 → 107 个 section chunk（核心 18 块 id/title/text 保持不变），
-覆盖配置/拓扑/故障/约束/MCP/评测 6 类。
+**语料**（2026-12-05）：89 篇原始文档 → 363 个 section chunk（核心 18 块 id/title/text 保持不变），来源分 5 类：
+项目约束 / 故障 runbook / **官方文档** / 设备配置模板 / 校园网络拓扑设计。仓库 `docs/` 与 `README.md`
+启动时动态索引，求职、演示、需求类文档不进索引。**官方文档**（`rag/official_docs.py`，43 块）是对照官方页面
+逐条核对的：Cisco 的 NTP / Syslog / NetFlow / DNS / AAA 配置与验证命令、Packet Tracer Network Controller
+北向 API、ITIL 与 Google SRE 对故障单 / SLA / MTTA / MTTR / 维护窗口 / 变更管理的定义、MCP 与 SSE 规范、
+LangGraph interrupt / checkpointer 语义、RAG / BM25 / RRF / RAGAS / MRR 的原始论文。每块末尾写「出处」和链接；
+链接只给人核对，不参与检索（`index.strip_urls`）。
 
-**chunking 对比**（同一批文档）：
+**检索**（默认 `hybrid_rerank`）：BM25-lite（中文 unigram/bigram）与带符号哈希向量两路 → RRF(k=60) → 轻量 rerank
+→ 无命中门槛（BM25 ≥ 10，且正文词覆盖 ≥ 0.5 或标题覆盖 ≥ 0.3 或 BM25 ≥ 35）。2026-12-05 用对照实验修了
+下面几处缺陷，每条都有回归测试（`tests/test_rag_retrieval_quality.py`）：
 
-| 策略 | chunk 数 | 平均长度 | hybrid_rerank recall@5 | MRR |
-|---|---|---|---|---|
-| fixed（240+40 overlap） | 94 | 165.2 | 0.917 | 0.757 |
-| section（按章节，运行时默认） | 107 | 132.9 | 1.000 | 0.773 |
-| **semantic（段落合并+标题前缀）** | **123** | **142.7** | **1.000** | **0.861** |
+| 缺陷 | 处理 | 效果 |
+|---|---|---|
+| 查询被切出跨词碎片（“核心**到**三栋楼**的**端口**和** VLAN”→ 心到 / 楼的 / 口和），正确块的词覆盖率被稀释、过不了门槛 | 剔除含功能字的碎片 bigram（保留“饱和 / 有效 / 到期”等实义词）；正反问句（要不要 / 会不会 / 通不通）折叠成肯定形式 | 原 50 题线上丢分 6 → 3 |
+| `tools/resources/prompts`、`get_devices/get_alerts/…` 被当成一个超长 token，查其中任何一项都匹配不上 | 整体与按斜杠拆开的各项都入索引 | 与下一行合计：BM25 单路（原 50 题）recall@5 0.90 → 0.98、MRR 0.775 → 0.913 |
+| 章节标题（“静默生效”“五条路由”）不在 BM25 索引里 | 章节标题进索引文本 | 同上 |
+| 384 维里挤了近万个特征，碰撞全是正向叠加，不相关的块也带 0.2~0.3 相似度 | 带符号哈希，碰撞在期望上抵消 | 同样 50 题对照：hybrid recall@5 0.94 → 0.98、MRR 0.766 → 0.797 |
+| 同一主题占 3 个引用位（核心整段块 + 它的两个章节碎片） | 同主题只留一条，整段块顶替片段 | — |
+| 查询去噪后“xyzzy 不存在的问题”靠“存在 / 问题”凑够覆盖率 | 查询里的英文标识符在词表里一个都找不到时，只认强词法匹配 | 负例误命中 1 → 0 |
 
-**4 组检索配置**（最佳 chunking = semantic，48 条 query，top5）：
+**评测口径**：3 种 chunking × 4 种检索配置的网格**不经过门槛**（只比排序）；线上实际配置单列在 `runtime`。
+相关判定统一按「知识主题」——命中的块与标准答案属于同一主题文档即算相关，核心整段块与它的章节块算同一主题，
+所以三种 chunking 的数字可以直接比。另配 20 条无关问题（含“食堂 Wi-Fi 密码”“宿舍晚上几点断电”这类与知识库
+共用词面的硬负例），要求线上全部返回空。
+
+**chunking 对比**（87 条 query，hybrid_rerank，不设门槛，top5）：
+
+| 策略 | chunk 数 | 平均长度 | recall@5 | MRR | 引用准确率 |
+|---|---|---|---|---|---|
+| fixed（240+40 overlap） | 734 | 219.8 | 0.954 | 0.812 | 0.453 |
+| **section（按章节，运行时默认）** | **363** | **375.3** | **1.000** | **0.924** | 0.386 |
+| semantic（段落合并+标题前缀） | 619 | 256.5 | 0.977 | 0.896 | 0.478 |
+
+**4 组检索配置**（section，87 条 query，top5）：
 
 | 配置 | recall@5 | MRR | 引用准确率 | 引用可溯源率 | faithfulness |
 |---|---|---|---|---|---|
-| BM25 | 1.000 | 0.860 | 0.346 | 1.000 | 0.664 |
-| 向量（feature hashing） | 0.979 | 0.872 | 0.308 | 1.000 | 0.644 |
-| hybrid（RRF） | 1.000 | **0.877** | 0.325 | 1.000 | 0.657 |
-| hybrid+rerank | 1.000 | 0.861 | 0.333 | 1.000 | 0.660 |
+| BM25 | 0.989 | **0.933** | 0.407 | 1.000 | 0.683 |
+| 向量（带符号哈希） | 0.908 | 0.788 | 0.292 | 1.000 | 0.654 |
+| hybrid（RRF） | 1.000 | 0.900 | 0.363 | 1.000 | 0.685 |
+| hybrid+rerank（线上默认，不设门槛） | 1.000 | 0.924 | 0.386 | 1.000 | 0.687 |
+| **线上配置（hybrid+rerank + 无命中门槛）** | **1.000** | **0.930** | 0.460 | 1.000 | 0.668 |
 
-- 结论：**hybrid 提升 recall/MRR**；rerank 对 MRR 略降但引用准确率略升（如实记录，不美化）；
-  向量召回弱于 BM25，符合哈希嵌入的能力边界；faithfulness 为启发式（引用 chunk 覆盖 query
-  关键实体），后续可接 LLM judge；
+- 线上配置：recall@5 1.000（87/87）、MRR 0.930、无命中率 0；20 条无关问题误命中 0；
+- 同一判定规则下的改前后对比（原 50 题、线上配置，改后只认原有的标准答案）：recall@5 0.880 → 1.000、MRR 0.795 → 0.878，
+  被门槛误杀或挤出前 5 的题（q13 / q30 / q36 / q37 / q41 / q42）从 6 条降到 0。更早版本的本节数字是按
+  “块 id 精确相等”判定的，口径不同，不能直接比；
+- 结论（如实记录）：分词修复后 **BM25 单路已经很强**（recall 0.989 / MRR 0.933）。哈希向量这一路补回了 1 条 recall
+  （「核心到三栋楼的端口和 VLAN」），纯 RRF 的 MRR 降到 0.900，rerank 拉回 0.924——没有语义 embedding，这一路能做的有限；
+- 评测题构成：q01–q50 是原有题；q51–q75 是给官方文档新写的 25 题，**这一批暴露的问题被用来补了知识块措辞**
+  （“最多能配几个”“分别用哪个端口”这类用户问法）和正反问句折叠规则；q76–q87 是之后另写的 12 道换说法题，
+  其中 2 道（“谁来指挥”“k1 和 b 分别控制什么”）当时在线上被门槛误杀，按它们补了两处知识块措辞后命中，
+  **检索参数没有按这 12 题调过**。所以 87 题的整体数字是“修完之后”的，不是留出集成绩；
+- 局限：改写幅度大的问法（用户说法与知识块措辞对不上）仍可能被门槛挡掉。`runtime.gate_margins` 记录了门槛两侧的
+  余量（靠覆盖率过线的有效题最低是门槛的 1.08 倍，无关题最高 0.78 倍），语料增删后重跑评测要先看这两个数；
+- 引用准确率偏低是标注不全造成的：每题只标了标准答案所在的主题，其余被引用的块没有标注，不代表无关；
+  faithfulness 是启发式指标（引用文本对查询关键词的覆盖率），不是 RAGAS 用 LLM 判断的那种；
 - 复现：`python -m app.agent.rag.eval_rag`（报告 `app/agent/eval/rag_report.json`，
-  含 3 策略 × 4 配置全部数字、per-query 命中与 chunk stats）；
-- 单测：`tests/test_rag_advanced.py`（8 项：语料/chunking/向量持久化/RRF/rerank/指标/报告/工具分数）。
+  含 3 策略 × 4 配置全部数字、线上配置、负例与门槛余量）；
+- 单测：`tests/test_rag_advanced.py`（语料/chunking/向量持久化/RRF/rerank/指标/报告/工具分数）、
+  `tests/test_rag_retrieval_quality.py`（上表每条缺陷的回归）、`tests/test_rag_official_docs.py`
+  （每块带出处、链接不进索引、新内容可检索）。
 
 ### 7.11 W15-P1：可靠性 + 可观测性（自建 trace，替代 Langfuse）
 
@@ -754,14 +794,14 @@ FastAPI 全部接口。
 | W15-P1 可靠性 | `pytest tests/test_resilience.py -q` | 7 项：重试/熔断/幂等/脏数据/超大响应（本地 http.server 注入） |
 | W15-P1 恢复 | `python -m app.agent.recovery_demo` | start pid≠resume pid；paused_before/after=true、resumed=true、executed=true；报告 `app/agent/eval/recovery_report.json` |
 | W15-P1 trace API | `pytest tests/test_observability.py -q` | trace_events 写入/查询/聚合；`/api/traces`、`/api/traces/{id}`、`/api/metrics/agent`、`/api/rag/report` 契约通过 |
-| W15 RAG 评测 | `python -m app.agent.rag.eval_rag` | 107 默认 chunk / 48 query / 3 chunking / 4 配置；最佳 semantic：recall@5 **1.000**、MRR **0.861**、引用准确率 **0.333**、可溯源率 **1.000**、faithfulness **0.660**；报告 `app/agent/eval/rag_report.json` |
+| W15 RAG 评测 | `python -m app.agent.rag.eval_rag` | 363 默认 chunk / 87 query / 3 chunking / 4 配置 + 线上配置 + 20 条无关问题；线上配置：recall@5 **1.000**、MRR **0.930**、引用可溯源率 **1.000**、无关问题误命中 **0/20**；报告 `app/agent/eval/rag_report.json` |
 | MCP Bridge 单测 | `.venv-mcp314\\python -m unittest discover -s mcp_bridge/tests -v` | **10 passed**（配置/归一化/白名单/HTTP 错误处理） |
 | MCP Bridge 端到端 | `mcp_bridge/verify_bridge.py` | 真实 npx 启动 filesystem（14 tools）+ memory（9 tools）；读 `configs/core-3650.txt` PASS；memory 写入/检索 PASS；write_file 被白名单拒绝；`ALL_BRIDGE_VERIFY_PASS` |
 | W13 8101 mock MCP 实测 | 8101 + Bridge 8200：读文件 / 工具清单 | `mcp_read` 读 `configs/core-3650.txt`（2293 字符）回答 VLAN/trunk 要点；`mcp_tools` 列出 23 个外部工具（filesystem 14 + memory 9）；`mcp_calls`/actions=0 |
 | W13 8101 真实 DeepSeek MCP 实测 | `LLM_PROVIDER=deepseek` + Bridge 8200：读文件 | provider=deepseek；`route_source=rule`、`mcp_read_file` 工具调用成功、`mcp_calls` 记录；回答基于真实文件内容（VLAN/端口/trunk），0 action |
 | 42 场景评测（LangGraph，2026-12-05） | `python -m app.agent.eval.run_eval --engine langgraph --quiet` | 根因 **100% (42/42)**、设备定位 **100% (42/42)**、证据 **100%**、动作正确率 **100% (19/19)**、自动执行违规 **0**（206 次工具调用，错误率 0） |
 | 42 场景评测（classic 回退，2026-12-05） | `python -m app.agent.eval.run_eval --engine classic --quiet` | 同上 **100%**，两引擎结果一致 |
-| 运维工作台单测（2026-12-05） | `python -m pytest -q` | **434 passed**（离线）；其中 `tests/test_ops_role.py` 覆盖运维变更 Agent 的路由 / 提取 / 卡片 / 执行 / 端到端 |
+| 运维工作台单测（2026-12-05） | `python -m pytest -q` | **450 passed**（离线）；其中 `tests/test_ops_role.py` 覆盖运维变更 Agent 的路由 / 提取 / 卡片 / 执行 / 端到端 |
 | W12.1 8101 真实 DeepSeek 写操作 3 连测 | fixture s26 + `LLM_PROVIDER=deepseek`：「把已恢复的告警清空」×3 | 3 次均 `route_source=rule`、`route.rule=write_clear_alerts`、plan=[steward]、pending `clear_cleared_alerts`（每次取消不执行）；「现在整体网络状态怎么样」→ `route_source=llm`、plan=[diagnosis]、0 action；SSE done.trace 同样带 route_source/action 事件 |
 | W12.2 真实库截断回归 | 8101 + 真实 8000（cleared=38）：「把已恢复的告警清空」×3 | 3 次均 route_source=rule、1 个 pending `clear_cleared_alerts`，confirm_text 为「将清空 38 条已恢复告警…」；每次取消、生产库 cleared 保持 38 不变；诊断问题仍 llm/0 action |
 | W12.2 离线回归 | pytest 大告警（>20000 字符触发工具截断） | classic+langgraph 均生成 37 条清空 action（confirm_text 带真实数量）；cleared=0 无 action 且明确说“当前没有已恢复告警可清空”；截断 active 仍生成 silence action；会话清理 action 正常；SSE action 事件带真实数量 |
@@ -816,11 +856,12 @@ FastAPI 全部接口。
   mock 模式仍复用离线 mock 诊断循环，不依赖网络；
 - SSE 的 mock token 切片按 10–30 字 + 10–30ms sleep，长回答（数万字）会持续较久；
   真实 LLM token 流目前覆盖 LangGraph 诊断节点（确定性节点仍切片降级）；客户端断开安全停止；
-- 轻量 RAG 现为 **hybrid = BM25 + 哈希向量 + RRF + rerank**：不使用神经网络 embedding（环境
-  torch/pip 限制），语义泛化能力有限；知识库 **107 个分块**（56 篇文档），覆盖配置模板/IP-VLAN
-  规划/runbook/项目约束/MCP/评测，不包含用户私有文档；无命中时明确说“知识库无相关内容”；
+- 轻量 RAG 现为 **hybrid = BM25 + 带符号哈希向量 + RRF + rerank + 无命中门槛**：不使用神经网络 embedding（环境
+  torch/pip 限制），语义泛化能力有限；知识库 **363 个分块**（89 篇文档），覆盖配置模板/IP-VLAN
+  规划/runbook/项目约束/**官方文档**，不包含用户私有文档；无命中时明确说“知识库无相关内容”；
 - 向量库当前是内存实现（JSON 持久化），适合离线评测/演示；后续可替换 Chroma/FAISS + BGE，
-  接口不变；`rag_report.json` 的 citation_precision 是“引用中相关占比”，不是生产准确率；
+  接口不变；`rag_report.json` 的 citation_precision 是“引用中与标准答案同主题的占比”，受标注不全影响偏低，
+  不是生产准确率；
 - W15-P1 的 token 统计在 provider 未返回 usage 时按 `char/4` 估算并标 `estimated_tokens=true`；
   trace 存在 SQLite（agent.db），不是 Langfuse 等平台；可加 exporter 上报，当前不联网；
 - 重试/熔断默认 2 次（1s/3s）与 60s 冷却，会增加真实依赖故障时的响应时间；

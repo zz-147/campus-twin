@@ -181,3 +181,20 @@ and you should be able to get a JSON response similar to
 }
 Using Python scripts
 The example above, using Python requests module inside Programming Tab, can be used as a template for using it in a real world access scenario. For this to work, you would need to change all URLs, used in that sample, to the URL style shown in the curl example above. This is left as an exercise for the user.
+
+
+---
+
+## 补充：完整端点清单看官方 API 页（2026-12-05 核对）
+
+本文是 PT 自带帮助页的摘录，只覆盖概念和 ticket / inventory-count / flow-analysis 三个示例。
+完整的端点参考是 Cisco Networking Academy 教程站上的单页文档
+《Cisco Packet Tracer Northbound API for Network Controller Device》（v1.0.0）：
+
+https://tutorials.ptnetacad.net/help/default/NetconRestAPI/index.html
+
+- 请求基址 `http://<NC地址>:<端口>/api/v1/`；`POST /ticket` 换令牌，后续请求带 `X-Auth-Token` 请求头。
+- 端点分组：Tickets / Inventory（`network-device`）/ Host / Global Credentials / Assurance / Dashboard /
+  Discovery / Flow Analysis / Network Wide Settings / QoS / Topology / Users / User Roles。
+- 网络级设置的读写函数是 `getNetworkWideSetting` / `updateNetworkWideSetting`。本平台在 PT 9.0.0 上
+  实测的路径是 `wan/network-wide-setting`（GET 读、PUT 整份写回；少了 `wan/` 前缀会返回 500）。

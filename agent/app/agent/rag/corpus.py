@@ -259,9 +259,10 @@ def get_chunks() -> List[Dict[str, Any]]:
 
 # --------------------------------------------------------------------------- #
 # W15：100+ chunk 语料（核心 18 块 id/title/text 保持不变，新增 80+ 章节块）
-# 后续扩充：手写运维 runbook（校园网家族/平台能力/PT 限制）+ 仓库文档动态索引
+# 后续扩充：手写运维 runbook（校园网家族/平台能力/PT 限制）+ 官方文档出处 + 仓库文档动态索引
 # --------------------------------------------------------------------------- #
 from app.agent.rag.corpus_ext import EXTRA_DOCS  # noqa: E402
+from app.agent.rag.official_docs import OFFICIAL_DOCS  # noqa: E402
 from app.agent.rag.project_docs import RUNBOOK_DOCS, load_project_docs  # noqa: E402
 
 #: 原始文档（供 chunking.py 做固定长度/章节/语义三种切分对比）
@@ -280,6 +281,7 @@ SOURCE_DOCUMENTS: List[Dict[str, Any]] = (
     LEGACY_DOCS
     + [dict(doc) for doc in EXTRA_DOCS]
     + [dict(doc) for doc in RUNBOOK_DOCS]
+    + [dict(doc) for doc in OFFICIAL_DOCS]
     + PROJECT_DOCS
 )
 

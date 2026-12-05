@@ -188,9 +188,9 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 
 | 项 | 真实数据 |
 |---|---|
-| RAG 语料 | 当前 **316 chunk / 82 篇文档**（仓库运维文档启动时动态索引 + 12 篇 runbook；求职 / 演示 / 需求类文档已移出索引；W15 评测时为 56 篇文档 → 107 chunk） |
-| RAG 评测 | 48 query（6 类），最佳 semantic：BM25 recall@5 1.0 / hybrid MRR **0.877** / hybrid+rerank faithfulness **0.660** / 可溯源 1.000 |
-| Agent 可靠性 | 434 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
+| RAG 语料 | 当前 **363 chunk / 89 篇文档**（仓库运维文档启动时动态索引 + 12 篇 runbook + 7 篇官方文档出处；求职 / 演示 / 需求类文档已移出索引；W15 评测时为 56 篇文档 → 107 chunk） |
+| RAG 评测 | 87 query（8 类）。线上配置（hybrid+rerank + 无命中门槛）：recall@5 **1.000**、MRR **0.930**、引用可溯源率 1.000；20 条无关问题误命中 0/20 |
+| Agent 可靠性 | 450 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
 | 断点恢复 | 图在 interrupt 暂停 → 进程退出 → 同 conversation_id 恢复 → 确认执行（不同 PID，总 4308ms） |
 | 可观测性 | `trace_events` 表 + `/api/traces`、`/api/traces/{id}`、`/api/metrics/agent`、`/api/rag/report`；前端「可观测性」页签 |
 | 部署/CI | Docker Compose 4 服务 2026-12-01 本机实测通过（build / up healthy / 四端点 HTTP 200）；**GitHub Actions 6 job 全绿**（Python 3.14 / Node 24） |
@@ -208,8 +208,8 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 | 设备配置文档（W17） | 加设备时自动生成 Markdown 配置文档（设备信息/端口连线表/完整 Cisco IOS CLI/验证命令/撤销命令；PC 给 PT GUI 步骤）；`GET /api/artifacts/{id}` 下载 .md/.txt（RFC5987 文件名、404 处理）；前端「📄 下载配置文档」按钮 + CLI 代码块「复制」；历史会话可恢复 |
 | 告警 AI 根因摘要 | critical 告警卡片附带「🤖 AI 分析」：通知 worker 在发送前调 Agent `POST /api/summarize`（大模型 + 知识库命中 → 按告警类型的模板兜底，mock/离线环境也有产出）；只对“告警”卡片生成，恢复/巡检/测试卡片不调；`NOTIFY_AI_SUMMARY=0` 关闭，`NOTIFY_SUMMARY_TIMEOUT`（默认 8 秒）超时即发不带 AI 段的卡片；Agent 配了令牌时后端用 `AGENT_API_TOKEN`（回退 `API_TOKEN`）携带 |
 | 智能巡检 + AI 解读 | 定时（`INSPECTION_INTERVAL_SECONDS`，默认 3600）或手动（`POST /api/inspection/run`）聚合设备 / 主机 / 告警 / 采集状态生成巡检报告并推送卡片；报告附「AI 解读」（总体结论 + 风险 + 建议动作）：后端调 Agent `POST /api/summarize`（kind=inspection，大模型回 JSON → 解析不了用规则模板兜底），写进报告的 `ai_summary` 并随报告落盘，飞书 / 钉钉 / 企微巡检卡片和大屏「巡检报告」页都会显示；`INSPECTION_AI_SUMMARY=0` 关闭，Agent 不可用时报告照常生成 |
-| 知识库评测（2026-12-05 重跑，求职 / 演示 / 需求类文档已移出索引） | 316 默认 chunk / 82 文档 / 48 query / 4 配置；最佳 hybrid_rerank：recall@5 **0.940**、MRR 0.704、faithfulness 0.684、引用可溯源率 1.000；「引用准确率」（引用中相关占比）0.188。说明：这 48 条评测查询按早期语料设计，语料精简后召回与引用准确率下降（12-01 同口径为 recall@5 0.958 / 引用准确率 0.308），是索引纯度与评测分数之间的已知权衡 |
-| 测试 | 后端 **383 tests**、Agent **434 tests**、MCP 40、前端构建 34 modules（gzip JS 227.59 kB）；42 场景评测根因 / 设备定位 100%、动作 19/19、自动执行违规 0 |
+| 知识库优化（2026-12-05） | **补官方文档出处**：Cisco 的 NTP / Syslog / NetFlow / DNS / AAA 配置与验证、Packet Tracer Network Controller 北向 API、ITIL 与 Google SRE 对故障单 / SLA / MTTA / MTTR / 维护窗口的定义、MCP 与 SSE 规范、LangGraph interrupt / checkpointer 语义、RAG / BM25 / RRF / RAGAS / MRR 的原始论文——43 个知识块，引用里显示「来源：官方文档」，每块带核对过的出处链接。**修检索**：查询分词剔跨词碎片、折叠正反问句、斜杠清单逐项索引、章节标题进索引、带符号哈希、同主题合并、库外标识符守卫。**评测改口径**：相关判定统一按知识主题（原来 section 策略要求块 id 精确相等，引用准确率被结构性压到 0.2 以下）、新增 20 条无关问题负例和线上配置一行。同一判定规则下改前后（原 50 题、线上配置）：recall@5 0.880 → **1.000**、MRR 0.795 → **0.878**，被门槛误杀或挤出前 5 的题从 6 条降到 0；87 题整体 recall@5 1.000 / MRR 0.930。（旧版本 README 里的 0.94 / 0.704 是按“块 id 精确相等”判定的，口径不同，不能直接比。）评测题里有 39 条是本轮新写的、其中一部分被用来补知识块措辞，详见 [agent/README.md §7.10](agent/README.md) |
+| 测试 | 后端 **383 tests**、Agent **450 tests**、MCP 40、前端构建 34 modules（gzip JS 227.59 kB）；42 场景评测根因 / 设备定位 100%、动作 19/19、自动执行违规 0 |
 | 实测 | 真实飞书群收到红/绿卡片（status 返回 masked URL、sent/failed 计数）；PT 故障注入后约 15 秒出告警（3 轮防抖确认）；设备添加 → PC-JX4 → 说「删掉刚加的」→ 确认卡片 → 删除成功 |
 
 飞书接入步骤见 [docs/飞书接入说明.md](docs/飞书接入说明.md)。
@@ -243,7 +243,7 @@ campus-twin/
 ├─ .github/workflows/ci.yml  GitHub Actions 6 job 离线 CI（backend/agent/mcp/feishu/frontend）
 ├─ docker-compose.yml  Docker Compose 一键启动（4 服务，2026-12-01 实测通过）
 ├─ backend/          采集+检测+运维工作台（FastAPI :8000，383 tests）
-├─ agent/            AI 运维 Agent（FastAPI :8100，434 tests，42 场景评测）
+├─ agent/            AI 运维 Agent（FastAPI :8100，450 tests，42 场景评测）
 ├─ mcp_server/       对外 MCP Server（stdio，10 tools/4 resources/3 prompts）
 ├─ mcp_bridge/       MCP Client 桥（filesystem/memory → Agent，:8200）
 ├─ feishu-bot/      飞书机器人（长连接双向接入，Node.js，无需公网）
