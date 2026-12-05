@@ -83,7 +83,7 @@ flowchart LR
 ```powershell
 # 0) Packet Tracer 9 打开实际工作拓扑，NC 设备开启 Real World Access（端口 58000）：
 #    C:\Users\aa156\Cisco Packet Tracer 9.0.0\saves\campus-v2.pkt（14 台设备，日常在此文件上继续保存）
-#    当前拓扑也已在仓库归档：pt/campus-v2.pkt（2026-12-01 保存，14 台设备）
+#    当前拓扑也已在仓库归档：pt/campus-v2.pkt（2026-12-05 保存，14 台设备）
 
 # 1) 后端（采集+检测）
 cd D:\zdsh\campus-twin\backend
