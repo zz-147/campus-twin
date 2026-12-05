@@ -270,8 +270,12 @@ class NetconDriver:
         json_body: Optional[Dict[str, Any]] = None,
         params: Optional[Dict[str, Any]] = None,
         retry_auth: bool = True,
+        headers: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """发一个带认证的请求，返回解析后的 JSON dict。
+
+        ``headers``：附加请求头（认证后合并）。PT NC 的 DELETE 不带请求体时也要求
+        ``Content-Type: application/json``，否则返回 500 "Content type '' not supported"。
 
         异常约定：
         - :class:`NetconTransportError`：这个端点的传输错误（超时/连接失败），
@@ -288,16 +292,18 @@ class NetconDriver:
         if not await self._ensure_ticket():
             raise NetconUnavailable(self._last_error or "NC 不可用（ticket 获取失败）")
 
-        headers = {"x-auth-token": self._ticket or ""}
+        request_headers = {"x-auth-token": self._ticket or ""}
         used_ticket = self._ticket
-        headers.update(self.NO_CACHE_HEADERS)
+        request_headers.update(self.NO_CACHE_HEADERS)
+        if headers:
+            request_headers.update(headers)
         try:
             response = await self._client.request(
                 method,
                 self._url(path),
                 json=json_body,
                 params=params,
-                headers=headers,
+                headers=request_headers,
             )
         except httpx.HTTPError as exc:
             # 单个端点超时/连接失败只算这个端点失败，不在这里触发驱动级退避：
@@ -321,6 +327,7 @@ class NetconDriver:
                     json_body=json_body,
                     params=params,
                     retry_auth=False,
+                    headers=headers,
                 )
             raise NetconUnavailable("ticket 失效且重新认证失败")
 
@@ -338,6 +345,27 @@ class NetconDriver:
             doc = {"response": doc}
         self._record_success()
         return doc
+
+    # ------------------------------------------------------------------ #
+    # 变更写入（真实运维 · 变更闭环）
+    # ------------------------------------------------------------------ #
+    async def admin_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_body: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """带认证的任意方法请求（PUT/POST/DELETE），供变更服务复用同一张 ticket 与重登逻辑。
+
+        与采集用的只读端点不同，这里的调用会改变 NC / 设备状态，调用方（变更服务）
+        负责预检、审计与回滚；本方法只保证"请求发出并返回 JSON"。
+        """
+        return await self._request(
+            method, path, json_body=json_body, params=params, headers=headers
+        )
 
     # ------------------------------------------------------------------ #
     # 驱动契约

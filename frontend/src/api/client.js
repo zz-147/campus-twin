@@ -80,6 +80,7 @@ export class DataClient {
     this._lastError = '';
     this._healthStatus = null;
     this._historyAlerts = [];
+    this._alertsVersion = undefined;
     this._alertsSummary = null;
     this._alertsTrend = null;
     this._detection = null;
@@ -327,6 +328,13 @@ export class DataClient {
 
     if (message.type === 'snapshot' && message.data) {
       const data = message.data;
+      // 告警展示状态版本号变了（新告警 / 恢复 / 维护窗口到点或被增删）→ 重拉告警列表，
+      // 让“维护中”这类不带事件的标注变化也能及时反映到页面上
+      const alertsVersion = data.alerts_version;
+      if (this._alertsVersion !== undefined && alertsVersion !== this._alertsVersion) {
+        this._scheduleAlertSync();
+      }
+      this._alertsVersion = alertsVersion;
       const previous = this._healthStatus || {};
       // WS 快照不含完整 health 字段，这里合并最新采集状态，避免 REST 数据被旧值覆盖
       this._healthStatus = {

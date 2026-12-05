@@ -86,7 +86,9 @@ def test_single_role_answer_and_trace(orchestrator: Orchestrator) -> None:
     outcome = orchestrator.handle("我想在宿舍楼加一台 2960 交换机")
     trace = outcome.trace
     assert trace["mode"] == "multi_agent"
-    assert trace["roles"] == ["main", "onboarding", "scene", "recon", "steward"]
+    assert trace["roles"] == [
+        "main", "onboarding", "scene", "recon", "steward", "topology_plan", "ops",
+    ]
     assert trace["plan"][0]["role"] == "onboarding"
     assert trace["subtask_count"] == 1
     assert trace["actions_count"] == 1

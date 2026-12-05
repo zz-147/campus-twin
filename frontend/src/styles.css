@@ -3905,6 +3905,11 @@ body:not([data-view="dashboard"]) .vignette {
   visibility: hidden;
 }
 
+/* 新设备确认横幅属于数据大屏：切到整页视图后收起，避免透过半透明面板糊住页头 */
+body[data-view]:not([data-view="dashboard"]) .new-device-banner {
+  display: none;
+}
+
 /* AI 运维视图：右侧信息坞展开为整页，只保留 AI 页签 */
 body[data-view="ai"] .right-dock {
   display: flex;
@@ -5019,4 +5024,416 @@ body.panel-dragging #scene-root canvas {
   fill: var(--muted);
   font-size: 10px;
   font-family: var(--mono);
+}
+
+/* --------------------------------------------------------------------------- */
+/* 真实运维：变更管理 / 故障单 / 维护窗口整页（W17）                              */
+/* --------------------------------------------------------------------------- */
+.btn.primary {
+  border-color: rgba(95, 224, 255, 0.55);
+  background: rgba(95, 224, 255, 0.12);
+  color: #e8f7ff;
+}
+
+.btn.primary:hover {
+  border-color: #5fe0ff;
+  box-shadow: 0 0 14px rgba(95, 224, 255, 0.3);
+}
+
+.btn.mini {
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.badge-cell.warn {
+  color: #ffcf7a;
+}
+
+.ops-banner {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.ops-banner.ok {
+  border: 1px solid rgba(69, 179, 127, 0.35);
+  background: rgba(69, 179, 127, 0.08);
+  color: #a9dcc2;
+}
+
+.ops-banner.bad {
+  border: 1px solid rgba(224, 94, 94, 0.45);
+  background: rgba(224, 94, 94, 0.1);
+  color: #f0b4b4;
+}
+
+.ops-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr);
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.ops-card {
+  padding: 12px 14px;
+  border: 1px solid rgba(120, 200, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(10, 26, 46, 0.5);
+}
+
+.ops-card + .ops-card {
+  margin-top: 12px;
+}
+
+.ops-card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.ops-card-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  color: #dbeeff;
+}
+
+.ops-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 14px;
+}
+
+.ops-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ops-field.wide {
+  grid-column: 1 / -1;
+}
+
+.ops-field textarea {
+  min-height: 54px;
+}
+
+.ops-field label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ops-field label small {
+  margin-left: 4px;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.ops-field input,
+.ops-field textarea,
+.ops-row input {
+  width: 100%;
+  background: rgba(24, 29, 36, 0.9);
+  border: 1px solid rgba(148, 163, 178, 0.25);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 5px 8px;
+  resize: vertical;
+}
+
+.ops-field input:focus,
+.ops-field textarea:focus,
+.ops-row input:focus {
+  outline: none;
+  border-color: rgba(95, 224, 255, 0.6);
+}
+
+.ops-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ops-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ops-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.ops-diff {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--accent);
+}
+
+.ops-diff ul {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+
+.ops-diff.bad {
+  color: #f0b4b4;
+}
+
+.ops-note,
+.ops-error,
+.ops-muted {
+  font-size: 11px;
+}
+
+.ops-note {
+  margin: 8px 0 0;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.ops-error {
+  color: #f0b4b4;
+}
+
+.ops-muted {
+  color: var(--muted);
+}
+
+.ops-table td small {
+  margin-left: 4px;
+}
+
+.ops-actions-cell {
+  white-space: nowrap;
+}
+
+.ops-actions-cell .btn + .btn {
+  margin-left: 6px;
+}
+
+.ops-detail-row td {
+  padding: 6px 14px 10px 34px;
+  background: rgba(95, 224, 255, 0.03);
+}
+
+.ops-timeline {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 11.5px;
+  color: #d7e8f7;
+  line-height: 1.7;
+}
+
+.ops-spacer {
+  flex: 1;
+}
+
+.ops-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.ops-metric {
+  padding: 9px 12px;
+  border: 1px solid rgba(120, 200, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(10, 26, 46, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ops-metric span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ops-metric strong {
+  font-size: 20px;
+  font-weight: 600;
+  color: #dbeeff;
+}
+
+.ops-metric small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ops-metric.warn strong {
+  color: #ffcf7a;
+}
+
+.ops-metric.bad strong {
+  color: #ff8f8f;
+}
+
+/* 巡检页：健康得分 + 逐项检查表 */
+.inspection-score {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 10px;
+  padding: 10px 14px;
+  border: 1px solid rgba(120, 200, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(10, 26, 46, 0.5);
+}
+
+.inspection-score-ring {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border: 2px solid rgba(95, 224, 255, 0.5);
+  border-radius: 50%;
+  line-height: 1.1;
+}
+
+.inspection-score-ring strong {
+  font-size: 20px;
+  color: #e8f7ff;
+}
+
+.inspection-score-ring span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.inspection-score-ring.grade-优 {
+  border-color: rgba(69, 179, 127, 0.75);
+}
+
+.inspection-score-ring.grade-良 {
+  border-color: rgba(95, 224, 255, 0.75);
+}
+
+.inspection-score-ring.grade-中 {
+  border-color: rgba(255, 207, 122, 0.85);
+}
+
+.inspection-score-ring.grade-差 {
+  border-color: rgba(224, 94, 94, 0.85);
+}
+
+.inspection-score-meta {
+  font-size: 12px;
+  color: #d7e8f7;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.inspection-score-meta small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.inspection-checks-head {
+  margin: 8px 0 4px;
+  font-size: 12px;
+  color: #dbeeff;
+}
+
+.inspection-checks tr.check-fail td {
+  background: rgba(224, 94, 94, 0.06);
+}
+
+.inspection-checks tr.check-warn td {
+  background: rgba(255, 207, 122, 0.04);
+}
+
+/* 告警中心：维护窗口内的告警置灰（数据不变，只是不通知、不自动建单） */
+.page-alert-item.maintenance {
+  opacity: 0.72;
+}
+
+/* AI 确认卡片：会改到真实网络的动作单独标「影响网络」 */
+.ai-action-network {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 207, 122, 0.7);
+  border-radius: 8px;
+  background: rgba(255, 207, 122, 0.14);
+  color: #ffcf7a;
+  font-size: 9px;
+}
+
+.ai-action-card.network {
+  border-style: double;
+  border-width: 3px;
+}
+
+.ai-action-hint {
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid rgba(255, 207, 122, 0.7);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #ffe2a8;
+}
+
+/* 确认弹窗里的表单字段（认领 / 分派 / 备注 / 新建故障单 / 维护窗口） */
+.confirm-message {
+  white-space: pre-line;
+}
+
+.confirm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: #b9c3d0;
+}
+
+.confirm-input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid rgba(148, 163, 178, 0.4);
+  border-radius: 7px;
+  background: rgba(15, 19, 25, 0.95);
+  color: #e8ebf0;
+  font-family: inherit;
+  font-size: 12px;
+  resize: vertical;
+}
+
+.confirm-input:focus {
+  outline: none;
+  border-color: rgba(95, 224, 255, 0.7);
+}
+
+.confirm-input.invalid {
+  border-color: var(--red);
+}
+
+.confirm-dialog {
+  max-height: 86vh;
+  overflow: auto;
+}
+
+@media (max-width: 1100px) {
+  .ops-grid,
+  .ops-metrics {
+    grid-template-columns: 1fr;
+  }
 }

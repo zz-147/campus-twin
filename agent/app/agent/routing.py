@@ -4,7 +4,7 @@
 背景：真实 LLM 下“把已恢复的告警清空”意图路由不稳定，偶尔不生成危险 action 卡片。
 本模块提供**纯规则、确定性、零网络**的路由层：
 
-- 先匹配显式写操作 / onboarding / path / alert_groups / notify / recon 规则；
+- 先匹配显式写操作 / onboarding / path / alert_groups / notify / recon / ops 规则；
 - 命中则直接给出 plan，trace 标 ``route_source=rule``，不进入 LLM 路由；
 - 未命中才回退到原有启发式/LLM 路由，trace 标 ``route_source=llm``；
 - 规则带反例保护：解释型问题（“删除告警后为什么还在”“谁删了告警？看审计”）不会被吞成写操作。
@@ -18,6 +18,8 @@
 6. 通知/Webhook → notify
 7. 新设备/发现设备/加到场景 → recon
 8. 加设备/新增/接入 + 设备 + 配置/怎么加 → onboarding
+9. 真实运维（ops）：设置词 + 改动词 → 下发网络级设置；回滚/撤销 + 变更 → 回滚；
+   纳管 → 设备纳管；故障单 + 认领/分派/解决/关闭 → 故障单处置（都只生成确认卡片）
 """
 from __future__ import annotations
 
@@ -78,11 +80,44 @@ _ENDPOINT_RE = re.compile(
     r"(?:\d{1,3}\.){3}\d{1,3}|pc-[a-z0-9-]+|server-\d+|sw-[a-z0-9-]+|core-\d+|router-\d+",
     re.IGNORECASE,
 )
+#: IPv4（真实运维：从问题里提取 NTP / Syslog / 待纳管设备的地址）
+_IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
+#: “NC”整词（避免 sync 之类单词里的 nc 误命中）
+_NC_WORD_RE = re.compile(r"(?<![a-z])nc(?![a-z])")
 #: W13：MCP filesystem 文件读取（configs/docs 下路径）
 _MCP_PATH_RE = re.compile(
     r"(?:[A-Za-z]:[\\/])?(?:configs|docs)[\\/][^\s，。；;\"'<>|]+", re.IGNORECASE
 )
 _MCP_READ_MARKERS = ("读", "读取", "看一下", "看下", "内容", "vlan", "配置", "文件", "有什么")
+
+#: 真实运维（ops）：网络级设置下发 / 变更回滚 / 设备纳管 —— 动作词与对象词同时出现才命中
+_OPS_SETTING_WORDS = ("ntp", "syslog", "netflow", "dns", "aaa", "时间同步", "时间服务器",
+                      "时钟同步", "日志服务器", "系统日志", "域名服务器", "域名解析",
+                      "认证服务器", "网络级设置", "网络设置")
+_OPS_CHANGE_VERBS = ("改成", "改为", "设置为", "设置成", "配置为", "配置成", "换成", "换为",
+                     "指向", "设为", "下发", "统一下", "统一为", "统一成", "推送", "清空", "清除",
+                     "取消", "改一下", "修改", "调整", "更新")
+#: 查询语境：出现这些词且没给地址 → 是在问现值，不是要下发
+_OPS_QUERY_MARKERS = ("查看", "查询", "看看", "哪些", "能不能", "支不支持", "能力", "限制")
+#: 问现值的语境（“当前的 ntp 是什么”）
+_OPS_CURRENT_WORDS = ("当前", "现在", "目前", "查看", "查询", "看看")
+#: 变更能力查询（“平台能下发什么”“支持哪些变更”）
+_OPS_CAPABILITY_WORDS = ("能下发", "可以下发", "下发什么", "哪些变更", "变更能力", "能改哪些",
+                         "能不能改", "支持哪些设置", "支持哪些变更")
+#: “怎么/如何/命令”= 在问设备上的配置方法（知识库），不是让平台下发
+_OPS_KNOWLEDGE_MARKERS = ("怎么", "如何", "命令", "cli", "ios", "写法", "模板", "语法")
+_OPS_ROLLBACK_WORDS = ("回滚", "回退", "撤销", "rollback", "恢复到变更前", "恢复变更前")
+_OPS_CHANGE_OBJECTS = ("变更", "下发", "上一次设置", "刚才的设置")
+_OPS_ONBOARD_WORDS = ("纳管", "加入管理", "纳入管理", "加入 nc", "加到 nc", "交给 nc 管理", "onboard")
+#: 故障单：动作词按"建单 > 分派 > 认领 > 备注 > 解决 > 关闭"取第一个命中的
+_INCIDENT_WORDS = ("故障单", "工单", "incident")
+_INCIDENT_CREATE_WORDS = ("新建", "创建", "建一个", "建一张", "提一个", "登记", "报障")
+_INCIDENT_ASSIGN_WORDS = ("分给", "分配给", "指派", "派给", "转给", "责任人")
+_INCIDENT_ACK_WORDS = ("认领", "我来处理", "我来跟", "接单", "开始处理", "处理一下")
+_INCIDENT_NOTE_WORDS = ("备注", "记一下", "补充说明", "补充一句")
+_INCIDENT_RESOLVE_WORDS = ("标记解决", "标记为已解决", "已修复", "修好了", "处理完", "解决了",
+                           "设为已解决", "置为已解决")
+_INCIDENT_CLOSE_WORDS = ("关闭", "关掉", "结单")
 
 
 @dataclass
@@ -214,6 +249,9 @@ def _match_scene_delete(text: str) -> Optional[Tuple[str, str, str]]:
         return None
     if _has_explanatory_marker(text):
         return None
+    # “撤销刚才下发的变更”是变更回滚，不是删场景设备
+    if _contains_any(text, _OPS_CHANGE_OBJECTS):
+        return None
     has_specific = _contains_any(text, _SCENE_DELETE_SPECIFIC)
     has_device_name = bool(_SCENE_DELETE_DEVICE_NAME_RE.search(text))
     # 复合句里“发现新设备/删除历史对话”不能误判为删除场景设备
@@ -274,11 +312,105 @@ def _match_mcp_tools(text: str) -> Optional[Tuple[str, str, str]]:
     return None
 
 
+def _ops_settings(text: str) -> Optional[Tuple[str, str, str]]:
+    """设置词 + 改动词 → 下发；设置词 + 查询语境 / 能力词 → 查询当前值 / 能力。
+
+    “2960 上怎么配置 NTP”“syslog 是什么”问的是设备命令或概念（知识库），不是让平台
+    下发——带"怎么/如何/命令"且没有"帮我/平台/NC"这类祈使或平台语境时不命中；
+    “当前的 ntp 是什么”问的是现值，照常进入查询。
+    """
+    # 回滚另有规则（“撤销刚才下发的 ntp”不能被当成再下发一次）
+    if _contains_any(text, _OPS_ROLLBACK_WORDS):
+        return None
+    wants_current = _contains_any(text, _OPS_CURRENT_WORDS)
+    conceptual = _contains_any(text, ("什么是", "是什么", "意思")) and not wants_current
+    relevant = _contains_any(text, _OPS_CAPABILITY_WORDS) or (
+        _contains_any(text, _OPS_SETTING_WORDS) and not conceptual
+    )
+    if not relevant:
+        return None
+    on_platform = _contains_any(
+        text, ("帮我", "请", "麻烦", "执行", "平台", "全网", "所有设备", "全部设备")
+    ) or bool(_NC_WORD_RE.search(text))
+    if _contains_any(text, _OPS_KNOWLEDGE_MARKERS) and not on_platform:
+        return None
+    # “平台能下发什么”是在问能力，即使句子里有“下发”也不是要下发
+    if _contains_any(text, _OPS_CAPABILITY_WORDS):
+        return "ops", "ops_settings_query", None
+    has_ip = bool(_IPV4_RE.search(text))
+    # 给了地址 = 明确要下发；没给地址时，"现在/当前/查看…"是在问现值，不算下发
+    wants_apply = _contains_any(text, _OPS_CHANGE_VERBS) and (
+        has_ip or (not wants_current and not _contains_any(text, _OPS_QUERY_MARKERS))
+    )
+    if wants_apply:
+        return "ops", "ops_settings_apply", "apply_network_settings"
+    return "ops", "ops_settings_query", None
+
+
+def _match_ops_settings_apply(text: str) -> Optional[Tuple[str, str, str]]:
+    result = _ops_settings(text)
+    return result if result is not None and result[2] else None
+
+
+def _match_ops_settings_query(text: str) -> Optional[Tuple[str, str, str]]:
+    result = _ops_settings(text)
+    return result if result is not None and not result[2] else None
+
+
+def _match_ops_rollback(text: str) -> Optional[Tuple[str, str, str]]:
+    if not _contains_any(text, _OPS_ROLLBACK_WORDS):
+        return None
+    has_change = _contains_any(text, _OPS_CHANGE_OBJECTS) or bool(
+        re.search(r"(?:变更|change)\s*#?\s*\d+", text)
+    )
+    if not has_change:
+        return None
+    # “回滚是怎么做的”是知识问答；除非有明确祈使词
+    if _has_explanatory_marker(text) and not _contains_any(
+        text, ("请", "帮我", "帮忙", "执行", "立即", "立刻", "现在把", "麻烦")
+    ):
+        return None
+    return "ops", "ops_rollback", "rollback_change"
+
+
+def _match_ops_onboard(text: str) -> Optional[Tuple[str, str, str]]:
+    if not _contains_any(text, _OPS_ONBOARD_WORDS):
+        return None
+    if any(word in text for word in ("什么", "怎么", "如何", "为什么")):
+        return None
+    return "ops", "ops_onboard", "onboard_device"
+
+
+def _match_incident(text: str) -> Optional[Tuple[str, str, str]]:
+    if not _contains_any(text, _INCIDENT_WORDS):
+        return None
+    if _has_explanatory_marker(text) and not _contains_any(
+        text, ("请", "帮我", "帮忙", "执行", "立即", "立刻", "现在把", "麻烦")
+    ):
+        return "ops", "incident_query", None
+    for words, hint in (
+        (_INCIDENT_CREATE_WORDS, "create_incident"),
+        (_INCIDENT_ASSIGN_WORDS, "assign_incident"),
+        (_INCIDENT_ACK_WORDS, "ack_incident"),
+        (_INCIDENT_NOTE_WORDS, "add_incident_note"),
+        (_INCIDENT_RESOLVE_WORDS, "resolve_incident"),
+        (_INCIDENT_CLOSE_WORDS, "close_incident"),
+    ):
+        if _contains_any(text, words):
+            return "ops", "incident", hint
+    return "ops", "incident", None
+
+
 #: 规则匹配器（顺序即优先级；命中后合并 plan 仍按固定优先级）
 _MATCHERS = (
     ("mcp_read", _match_mcp_read),
     ("mcp_tools", _match_mcp_tools),
     ("topology_plan", _match_topology_plan),
+    ("ops_settings_apply", _match_ops_settings_apply),
+    ("ops_settings_query", _match_ops_settings_query),
+    ("ops_rollback", _match_ops_rollback),
+    ("ops_onboard", _match_ops_onboard),
+    ("incident", _match_incident),
     ("write_clear_alerts", _match_write_alerts),
     ("write_silence_alerts", _match_silence_alerts),
     ("write_conversations", _match_write_conversations),
@@ -295,6 +427,7 @@ _PLAN_PRIORITY = (
     "mcp_read",
     "mcp_tools",
     "topology_plan",
+    "ops",
     "steward",
     "path_trace",
     "alert_groups",
@@ -309,6 +442,7 @@ ROUTE_RULE_NAMES: Tuple[str, ...] = tuple(name for name, _ in _MATCHERS)
 
 _OBJECTIVES = {
     "topology_plan": "根据需求描述生成校园网拓扑设计草案（确认后存入拓扑规划）",
+    "ops": "处理真实运维请求（网络级设置下发 / 变更回滚 / 设备纳管 / 故障单），只生成确认卡片",
     "mcp_read": "通过 MCP filesystem 读取 configs/docs 文件（只读）",
     "mcp_tools": "列出外部 MCP servers 接入的工具（只读）",
     "steward": "处理数据管理请求（告警 / 会话 / 审计）",

@@ -38,7 +38,7 @@ from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
 
 logger = logging.getLogger("campus_twin.store")
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS device_snapshots (
@@ -151,6 +151,58 @@ CREATE TABLE IF NOT EXISTS audit_log (
     result      TEXT
 );
 
+-- 真实运维 · 变更记录：每一次向 NC 下发的变更（含回读验证结果与回滚所需的“变更前”值）
+CREATE TABLE IF NOT EXISTS change_records (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL,
+    operator    TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    payload     TEXT NOT NULL,
+    before      TEXT,
+    result      TEXT,
+    error       TEXT
+);
+
+-- 真实运维 · 故障单：由告警自动创建，认领/解决/关闭带时间线（MTTA / MTTR 由时间戳得出）
+CREATE TABLE IF NOT EXISTS incidents (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_key        TEXT,
+    title            TEXT NOT NULL,
+    severity         TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    alert_type       TEXT,
+    device_id        TEXT,
+    opened_at        REAL NOT NULL,
+    acknowledged_at  REAL,
+    resolved_at      REAL,
+    closed_at        REAL,
+    assignee         TEXT,
+    sla_minutes      INTEGER,
+    escalation_level INTEGER NOT NULL DEFAULT 0,
+    escalated_at     REAL,
+    sla_breached_at  REAL,
+    resolution       TEXT,
+    timeline         TEXT NOT NULL
+);
+
+-- 真实运维 · 维护窗口：窗口内匹配对象的告警只记录、不通知、不建故障单
+CREATE TABLE IF NOT EXISTS maintenance_windows (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    scope       TEXT NOT NULL,
+    starts_at   REAL NOT NULL,
+    ends_at     REAL NOT NULL,
+    repeat_mode TEXT NOT NULL DEFAULT 'none',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    note        TEXT,
+    operator    TEXT,
+    created_at  REAL NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_topology_captured ON topology_snapshots(captured_at DESC);
 CREATE INDEX IF NOT EXISTS idx_issues_active ON health_issues(active, last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at DESC);
@@ -158,6 +210,9 @@ CREATE INDEX IF NOT EXISTS idx_metrics_device_ts ON metric_points(device_id, ts)
 CREATE INDEX IF NOT EXISTS idx_metrics_ts ON metric_points(ts);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_changes_created ON change_records(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, opened_at DESC);
+CREATE INDEX IF NOT EXISTS idx_incidents_dedup ON incidents(dedup_key);
 """
 
 
@@ -286,6 +341,9 @@ class Store:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_alerts_deleted ON alerts(deleted_at)"
         )
+
+        # v4 -> v5：变更记录 / 故障单 / 维护窗口三张表由 SCHEMA_SQL 的
+        # CREATE TABLE IF NOT EXISTS 建好；告警的维护窗口抑制是读取时动态计算的，不加列。
 
     def _backfill_metric_speed(self, conn: sqlite3.Connection) -> None:
         """迁移回填：用最近拓扑快照为历史指标补 speed_bps，并钳制越界旧值。
@@ -989,16 +1047,23 @@ class Store:
         return {row["alert_type"]: row["cnt"] for row in rows}
 
     def alert_flaps(self, hours: float = 24.0, top: int = 3) -> List[Dict[str, Any]]:
-        """最近 N 小时按 dedup_key 统计告警次数（抖动最多的目标排前）。"""
+        """最近 N 小时按 dedup_key 统计告警次数（抖动最多的目标排前）。
+
+        ``title`` 取自该 dedup_key 最新一行（SQLite 的裸列取自 MAX() 所在行），
+        展示时用标题代替 ``host_down:auto-123`` 这样的内部键。
+        """
         cutoff = time.time() - max(float(hours), 0.1) * 3600.0
         with self._db() as conn:
             rows = conn.execute(
-                "SELECT dedup_key, COUNT(*) AS cnt FROM alerts "
+                "SELECT dedup_key, title, MAX(created_at) AS last_at, COUNT(*) AS cnt FROM alerts "
                 "WHERE created_at >= ? AND dedup_key != '' AND deleted_at IS NULL "
-                "GROUP BY dedup_key ORDER BY cnt DESC LIMIT ?",
+                "GROUP BY dedup_key ORDER BY cnt DESC, last_at DESC LIMIT ?",
                 (cutoff, max(int(top), 1)),
             ).fetchall()
-        return [{"dedup_key": row["dedup_key"], "count": row["cnt"]} for row in rows]
+        return [
+            {"dedup_key": row["dedup_key"], "title": row["title"], "count": row["cnt"]}
+            for row in rows
+        ]
 
     # ------------------------------------------------------------------ #
     # 健康问题
@@ -1094,6 +1159,214 @@ class Store:
             return cursor.rowcount or 0
 
     # ------------------------------------------------------------------ #
+    # 真实运维：变更记录（预检 → 下发 → 回读验证 → 必要时自动回滚）
+    # ------------------------------------------------------------------ #
+    def create_change(self, record: Dict[str, Any]) -> int:
+        """写入一条变更记录（默认 status=applying），返回 id。"""
+        now = time.time()
+        with self._db() as conn:
+            cursor = conn.execute(
+                "INSERT INTO change_records(created_at, updated_at, operator, source, kind, "
+                "title, status, payload, before, result, error) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    now, now,
+                    str(record.get("operator") or "web-ui"),
+                    str(record.get("source") or "web-ui"),
+                    str(record.get("kind") or ""),
+                    str(record.get("title") or "")[:200],
+                    str(record.get("status") or "applying"),
+                    _json_text(record.get("payload") or {}),
+                    _json_text(record.get("before")),
+                    _json_text(record.get("result")),
+                    record.get("error"),
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def update_change(self, change_id: int, **fields: Any) -> Optional[Dict[str, Any]]:
+        """更新变更记录的状态/验证结果/错误（其余字段忽略）。"""
+        allowed = ("status", "result", "error", "before")
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if updates:
+            assignments = ", ".join("{}=?".format(key) for key in updates)
+            values = [
+                _json_text(value) if key in ("result", "before") else value
+                for key, value in updates.items()
+            ]
+            with self._db() as conn:
+                conn.execute(
+                    "UPDATE change_records SET updated_at=?, {} WHERE id=?".format(assignments),
+                    [time.time(), *values, int(change_id)],
+                )
+        return self.get_change(change_id)
+
+    def get_change(self, change_id: int) -> Optional[Dict[str, Any]]:
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT * FROM change_records WHERE id=?", (int(change_id),)
+            ).fetchone()
+        return _row_to_change(row) if row is not None else None
+
+    def load_changes(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """变更历史（时间倒序）。"""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM change_records ORDER BY created_at DESC, id DESC LIMIT ?",
+                (max(1, min(int(limit), 500)),),
+            ).fetchall()
+        return [_row_to_change(row) for row in rows]
+
+    def latest_change(self, kind: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        sql = "SELECT * FROM change_records"
+        params: List[Any] = []
+        if kind:
+            sql += " WHERE kind=?"
+            params.append(kind)
+        sql += " ORDER BY created_at DESC, id DESC LIMIT 1"
+        with self._db() as conn:
+            row = conn.execute(sql, params).fetchone()
+        return _row_to_change(row) if row is not None else None
+
+    # ------------------------------------------------------------------ #
+    # 真实运维：故障单（open → acknowledged → resolved → closed）
+    # ------------------------------------------------------------------ #
+    def create_incident(self, item: Dict[str, Any]) -> int:
+        """新建故障单并返回 id；``timeline`` 为事件列表（JSON 落库）。"""
+        with self._db() as conn:
+            cursor = conn.execute(
+                "INSERT INTO incidents(dedup_key, title, severity, status, alert_type, device_id, "
+                "opened_at, sla_minutes, timeline) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item.get("dedup_key"),
+                    str(item.get("title") or "")[:200],
+                    str(item.get("severity") or "critical"),
+                    str(item.get("status") or "open"),
+                    item.get("alert_type"),
+                    item.get("device_id"),
+                    float(item.get("opened_at") or time.time()),
+                    item.get("sla_minutes"),
+                    _json_text(item.get("timeline") or []),
+                ),
+            )
+            return int(cursor.lastrowid or 0)
+
+    def update_incident(self, incident_id: int, **fields: Any) -> Optional[Dict[str, Any]]:
+        """更新故障单（timeline 传完整列表）。"""
+        allowed = (
+            "status", "acknowledged_at", "resolved_at", "closed_at", "assignee",
+            "escalation_level", "escalated_at", "sla_breached_at", "resolution", "timeline",
+        )
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if updates:
+            assignments = ", ".join("{}=?".format(key) for key in updates)
+            values = [
+                _json_text(value) if key == "timeline" else value
+                for key, value in updates.items()
+            ]
+            with self._db() as conn:
+                conn.execute(
+                    "UPDATE incidents SET {} WHERE id=?".format(assignments),
+                    [*values, int(incident_id)],
+                )
+        return self.get_incident(incident_id)
+
+    def get_incident(self, incident_id: int) -> Optional[Dict[str, Any]]:
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT * FROM incidents WHERE id=?", (int(incident_id),)
+            ).fetchone()
+        return _row_to_incident(row) if row is not None else None
+
+    def load_incidents(
+        self, status: Optional[str] = None, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        """故障单列表（时间倒序）；``status`` 可为单值、逗号分隔多值或 None（全部）。"""
+        sql = "SELECT * FROM incidents"
+        params: List[Any] = []
+        if status:
+            states = [part for part in str(status).split(",") if part]
+            if states:
+                sql += " WHERE status IN ({})".format(", ".join("?" for _ in states))
+                params.extend(states)
+        sql += " ORDER BY opened_at DESC, id DESC LIMIT ?"
+        params.append(max(1, min(int(limit), 1000)))
+        with self._db() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [_row_to_incident(row) for row in rows]
+
+    def incident_for_alert(self, dedup_key: str, observed_at: float) -> Optional[Dict[str, Any]]:
+        """这条告警（本次发生）对应的故障单：未关闭的，或已关闭但就是为这次发生建的。
+
+        人关闭了单、告警却还 active 时，对账不能下一轮又建一张新单（否则这张单
+        永远关不掉）；告警恢复后再次发生（observed_at 更晚）才会建新单。
+        """
+        if not dedup_key:
+            return None
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT * FROM incidents WHERE dedup_key=? ORDER BY id DESC LIMIT 1",
+                (dedup_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        incident = _row_to_incident(row)
+        if incident.get("status") != "closed":
+            return incident
+        return incident if float(incident.get("opened_at") or 0) >= float(observed_at) - 1.0 else None
+
+    # ------------------------------------------------------------------ #
+    # 真实运维：维护窗口
+    # ------------------------------------------------------------------ #
+    def save_window(self, item: Dict[str, Any], window_id: Optional[int] = None) -> int:
+        """新建或整体替换一条维护窗口，返回 id。"""
+        values = (
+            str(item.get("name") or "")[:80],
+            _json_text(item.get("scope") or {"device_ids": []}),
+            float(item.get("starts_at") or 0.0),
+            float(item.get("ends_at") or 0.0),
+            str(item.get("repeat_mode") or "none"),
+            1 if item.get("enabled", True) else 0,
+            item.get("note"),
+            item.get("operator"),
+        )
+        with self._db() as conn:
+            if window_id is None:
+                cursor = conn.execute(
+                    "INSERT INTO maintenance_windows(name, scope, starts_at, ends_at, repeat_mode, "
+                    "enabled, note, operator, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (*values, time.time()),
+                )
+                return int(cursor.lastrowid or 0)
+            conn.execute(
+                "UPDATE maintenance_windows SET name=?, scope=?, starts_at=?, ends_at=?, "
+                "repeat_mode=?, enabled=?, note=?, operator=? WHERE id=?",
+                (*values, int(window_id)),
+            )
+            return int(window_id)
+
+    def delete_window(self, window_id: int) -> bool:
+        with self._db() as conn:
+            cursor = conn.execute(
+                "DELETE FROM maintenance_windows WHERE id=?", (int(window_id),)
+            )
+            return bool(cursor.rowcount)
+
+    def get_window(self, window_id: int) -> Optional[Dict[str, Any]]:
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT * FROM maintenance_windows WHERE id=?", (int(window_id),)
+            ).fetchone()
+        return _row_to_window(row) if row is not None else None
+
+    def load_windows(self) -> List[Dict[str, Any]]:
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM maintenance_windows ORDER BY starts_at DESC, id DESC"
+            ).fetchall()
+        return [_row_to_window(row) for row in rows]
+
+    # ------------------------------------------------------------------ #
     # 统计（/api/health 诊断用）
     # ------------------------------------------------------------------ #
     def stats(self) -> Dict[str, Any]:
@@ -1106,7 +1379,10 @@ class Store:
                 "(SELECT COUNT(*) FROM alerts WHERE state='active') AS active_alerts, "
                 "(SELECT COUNT(*) FROM health_issues WHERE active=1) AS issues, "
                 "(SELECT COUNT(*) FROM audit_log) AS audits, "
-                "(SELECT version FROM scene_config WHERE id=1) AS scene_version"
+                "(SELECT version FROM scene_config WHERE id=1) AS scene_version, "
+                "(SELECT COUNT(*) FROM incidents WHERE status IN ('open','acknowledged')) "
+                "AS open_incidents, "
+                "(SELECT COUNT(*) FROM change_records) AS changes"
             ).fetchone()
             meta = {
                 item["key"]: item["value"]
@@ -1122,6 +1398,8 @@ class Store:
             "alert_states": (self.alert_stats() if row else {}),
             "active_issue_rows": row["issues"] if row else 0,
             "audit_rows": row["audits"] if row else 0,
+            "open_incident_rows": row["open_incidents"] if row else 0,
+            "change_rows": row["changes"] if row else 0,
             "scene_version": (row["scene_version"] if row and row["scene_version"] else 0),
             "meta": meta,
         }
@@ -1132,4 +1410,43 @@ def _row_to_alert_dict(row: sqlite3.Row) -> Dict[str, Any]:
     item = dict(row)
     item["acknowledged"] = bool(item.get("acknowledged"))
     item["stale_source"] = bool(item.get("stale_source"))
+    return item
+
+
+def _json_text(value: Any) -> Optional[str]:
+    """dict/list -> JSON 文本；None 保持 NULL。"""
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _json_loads(text: Any, fallback: Any) -> Any:
+    if text is None:
+        return fallback
+    if not isinstance(text, str):
+        return text
+    try:
+        return json.loads(text)
+    except ValueError:
+        return fallback
+
+
+def _row_to_change(row: sqlite3.Row) -> Dict[str, Any]:
+    item = dict(row)
+    item["payload"] = _json_loads(item.get("payload"), {})
+    item["before"] = _json_loads(item.get("before"), None)
+    item["result"] = _json_loads(item.get("result"), None)
+    return item
+
+
+def _row_to_incident(row: sqlite3.Row) -> Dict[str, Any]:
+    item = dict(row)
+    item["timeline"] = _json_loads(item.get("timeline"), [])
+    return item
+
+
+def _row_to_window(row: sqlite3.Row) -> Dict[str, Any]:
+    item = dict(row)
+    item["scope"] = _json_loads(item.get("scope"), {})
+    item["enabled"] = bool(item.get("enabled"))
     return item

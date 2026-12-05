@@ -33,6 +33,7 @@ from app.agent.rag.retriever import (
 from app.agent.roles.base import ActionDraft, RoleContext, RoleResult
 from app.agent.routing import RouteDecision, extract_mcp_path, route_question
 from app.agent.roles.onboarding import OnboardingRole
+from app.agent.roles.ops import OpsRole
 from app.agent.roles.recon import ReconRole
 from app.agent.roles.scene import SceneRole
 from app.agent.roles.steward import StewardRole
@@ -318,6 +319,7 @@ class Orchestrator:
             "recon": ReconRole(toolkit, conversations),
             "steward": StewardRole(toolkit, conversations),
             "topology_plan": TopologyPlanRole(toolkit, conversations),
+            "ops": OpsRole(toolkit, conversations),
         }
 
     # ------------------------------------------------------------------ #
@@ -555,7 +557,7 @@ class Orchestrator:
             raise ProviderUnavailableError(
                 "排障对话需要配置 LLM（LLM_API_KEY）；当前可用的能力：路径追踪、告警根因分组、"
                 "通知状态查询（只读，无需 LLM）、加设备引导、新设备侦察、场景配置、"
-                "告警/会话数据治理。"
+                "告警/会话数据治理、变更与故障单处置（生成确认卡片）。"
             )
         from app.agent.agent import OpsAgent
         from app.agent.tools import DIAGNOSIS_TOOL_NAMES
@@ -1315,7 +1317,7 @@ class Orchestrator:
         provider_info = self._provider.info() if self._provider is not None else None
         trace: Dict[str, Any] = {
             "mode": "multi_agent",
-            "roles": ["main", "onboarding", "scene", "recon", "steward"],
+            "roles": ["main", "onboarding", "scene", "recon", "steward", "topology_plan", "ops"],
             "readonly_capabilities": ["path_trace", "alert_groups", "notify"],
             "provider": provider_info.provider if provider_info else self._settings.provider,
             "model": provider_info.model if provider_info else self._settings.model,

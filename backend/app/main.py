@@ -25,6 +25,10 @@
 - ``GET  /api/scene`` / ``/api/scene/pending``  场景配置（4 楼栋/12 设备，配置驱动）
 - ``POST /api/scene/buildings`` 等    场景写操作（X-Operator + 审计 + version++）
 - ``POST /api/debug/simulator/*``    仿真故障注入（仅仿真模式，用于演示/联调）
+- ``/api/changes/*``                 真实运维 · 变更闭环（能力查询 / 下发网络级设置 / 纳管 / 回滚 / 历史）
+- ``/api/incidents/*``               真实运维 · 故障单（自动建单 / 认领 / 分派 / 解决 / 关闭 / MTTA、MTTR）
+- ``/api/maintenance-windows``       真实运维 · 维护窗口（期间告警不通知、不建单）
+                                     （以上三组端点实现在 app/api_ops.py）
 - ``WS   /ws``                       连接即推一份全量快照，之后每轮推快照 + 增量告警
 
 启动：``uvicorn app.main:app --host 127.0.0.1 --port 8000``
@@ -51,9 +55,13 @@ from pydantic import BaseModel, Field
 from app import __version__
 from app.ai_summary import SummaryClient
 from app.alert_groups import build_alert_groups
+from app.api_ops import router as ops_router
 from app.collectors.simulator import SimulatorDriver
 from app.config import BACKEND_DIR, Settings
+from app.incidents import IncidentService
 from app.inspection import InspectionService
+from app.maintenance import MaintenanceService
+from app.nc_changes import ChangeService
 from app.notify import NotifyConfigError, NotifyService
 from app.path_trace import PathTraceService
 from app.pipeline import CollectorPipeline, build_drivers, iso_time
@@ -389,6 +397,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 logger.warning("持久化通知配置非法，回退 env 配置：%s", exc)
         app.state.notify = notify
         await notify.start()
+        # 真实运维三件套：维护窗口（抑制通知）→ 故障单（自动建单 / 恢复 / 超时升级）
+        # → 变更闭环（预检 → 下发 → 回读验证 → 自动回滚）
+        maintenance = MaintenanceService(store)
+        incidents = IncidentService(store, settings, maintenance=maintenance, notify=notify)
+        changes = ChangeService(store, settings, driver, notify)
+        app.state.maintenance = maintenance
+        app.state.incidents = incidents
+        app.state.changes = changes
         pipeline = CollectorPipeline(
             settings=settings,
             store=store,
@@ -397,6 +413,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             broadcast=manager.broadcast,
             scene=scene,
             notify=notify,
+            maintenance=maintenance,
+            incidents=incidents,
         )
         app.state.pipeline = pipeline
         await pipeline.start()
@@ -405,6 +423,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         inspection = InspectionService(
             store, settings, notify, pipeline,
             summary_client=SummaryClient.from_settings(settings),
+            incidents=incidents,
+            changes=changes,
+            maintenance=maintenance,
         )
         app.state.inspection = inspection
         await inspection.start()
@@ -426,6 +447,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.manager = manager
+    # 真实运维端点（变更闭环 / 故障单 / 维护窗口）：实现在 app/api_ops.py
+    app.include_router(ops_router)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
@@ -504,6 +527,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 "/api/notify/status",
                 "/api/notify/test",
                 "/api/notify/config",
+                "/api/changes/capabilities",
+                "/api/changes/settings",
+                "/api/changes",
+                "/api/incidents",
+                "/api/incidents/metrics",
+                "/api/maintenance-windows",
             ],
         }
 
@@ -527,6 +556,20 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             payload["scene_version"] = app.state.scene.current_version()
         except Exception:  # noqa: BLE001 - 诊断字段缺失不影响健康检查
             payload["scene_version"] = None
+        # 真实运维概览：未处理故障单 / 24h MTTA、MTTR / 变更计数
+        try:
+            payload["ops"] = {
+                "incidents": app.state.incidents.metrics(hours=24.0),
+                "changes": {
+                    "applied": app.state.changes.apply_count,
+                    "rolled_back": app.state.changes.rollback_count,
+                    "last_error": app.state.changes.last_error,
+                },
+                "write_enabled": settings.nc_write_enabled,
+            }
+        except Exception:  # noqa: BLE001 - 诊断字段缺失不影响健康检查
+            logger.exception("读取运维概览失败")
+            payload["ops"] = {"error": "unavailable"}
         return payload
 
     @app.get("/api/devices", tags=["data"])
@@ -647,6 +690,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             include_deleted=include_deleted,
             status=status,
         )
+        # 维护窗口内的告警只是打标注（maintenance / maintenance_window），数据不变
+        maintenance = getattr(app.state, "maintenance", None)
+        if maintenance is not None:
+            try:
+                maintenance.annotate(alerts)
+            except Exception:  # noqa: BLE001 - 标注失败不影响告警查询
+                logger.exception("维护窗口标注失败")
         return {
             "count": len(alerts),
             "state": state,

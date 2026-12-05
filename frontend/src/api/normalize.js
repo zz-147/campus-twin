@@ -265,6 +265,9 @@ export function normalizeAlert(raw = {}, origin = 'history') {
     clearReason: repairText(str(pick(raw, 'clear_reason', 'clearReason'))),
     staleSource: Boolean(pick(raw, 'stale_source', 'staleSource')),
     acknowledged: Boolean(pick(raw, 'acknowledged')),
+    // 维护窗口内：后端在告警上打的标注（数据不变，只是不通知、不自动建故障单）
+    maintenance: Boolean(pick(raw, 'maintenance')),
+    maintenanceWindow: str(pick(raw, 'maintenance_window', 'maintenanceWindow')),
     observedAt,
     sourceTs: str(pick(raw, 'source_ts', 'sourceTs')),
     ts: observedAt,

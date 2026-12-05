@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Agent 只读工具集（Function Calling）。
 
-23 个工具全部通过 campus-twin 后端 REST API（或内置知识库/MCP Bridge）获取数据，不直接访问 PT/NC：
+27 个工具全部通过 campus-twin 后端 REST API（或内置知识库/MCP Bridge）获取数据，不直接访问 PT/NC：
 
 - ``get_health``        服务 + 网络健康总览
 - ``get_devices``       网络设备清单
@@ -19,6 +19,10 @@
 - ``trace_path``        W10：主机间路径追踪（hop 链/断点定位）
 - ``get_alert_groups``  W10：告警根因分组 + 抑制统计
 - ``get_notify_status`` W10：Webhook 通知状态
+- ``get_change_capabilities`` 真实运维：变更能力（能否向 NC 下发、支持哪几类、原因）
+- ``get_network_settings``   真实运维：NC 当前保存的网络级设置（NTP/Syslog/NetFlow/DNS/AAA）
+- ``get_changes``       真实运维：变更历史（状态 / 回读验证 / 回滚结果）
+- ``get_incidents``     真实运维：故障单（状态 / 责任人 / SLA / MTTA、MTTR）
 - ``search_knowledge``  W12：内置知识库检索（BM25-lite，带 [K1] 引用）
 - ``mcp_list_tools`` / ``mcp_list_dir`` / ``mcp_read_file`` / ``mcp_search_files`` /
   ``mcp_memory_search`` / ``mcp_memory_add`` W13：外部 MCP filesystem/memory 工具（经本机 Bridge）
@@ -394,6 +398,81 @@ def build_tool_specs() -> List[Dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": "get_change_capabilities",
+                "description": (
+                    "真实运维：查询变更能力（GET /api/changes/capabilities）——当前能否向 NC 下发变更、"
+                    "支持哪几类（网络级设置 / 设备纳管 / QoS）、不可用的原因与接口限制。"
+                    "任何涉及下发配置、回滚、纳管的请求都应先调用它。只读。"
+                ),
+                "parameters": empty_object,
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_network_settings",
+                "description": (
+                    "真实运维：查询 NC 当前保存的网络级设置（GET /api/changes/settings）："
+                    "ntp.serverIp、syslog 列表、netflow(reflectionIp/port)、dns 列表、aaa.ipAddress。只读。"
+                ),
+                "parameters": empty_object,
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_changes",
+                "description": (
+                    "真实运维：查询变更历史（GET /api/changes）：每次下发的编号、标题、状态"
+                    "（verified 已验证 / rolled_back 已回滚 / failed 失败 / rollback_failed 回滚失败）、"
+                    "发起人与来源、回读验证与回滚结果。用于回答“刚才下发了什么/哪次变更失败了”。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {
+                            "type": "integer",
+                            "description": "最多返回条数，默认 10。",
+                            "minimum": 1,
+                            "maximum": 50,
+                        }
+                    },
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_incidents",
+                "description": (
+                    "真实运维：查询故障单（GET /api/incidents）：编号、标题、级别、状态"
+                    "（open 待处理 / acknowledged 处理中 / resolved 已解决 / closed 已关闭）、"
+                    "责任人、SLA 剩余时间，以及 24 小时 MTTA / MTTR / SLA 达成率统计。"
+                    "用于回答“有哪些故障单/谁在处理/平均多久响应”。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "description": "可选：open / acknowledged / resolved / closed，或逗号组合 "
+                                           "open,acknowledged（未处理）；不传 = 全部。",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "最多返回条数，默认 20。",
+                            "minimum": 1,
+                            "maximum": 100,
+                        }
+                    },
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "search_knowledge",
                 "description": (
                     "W12：检索本项目内置知识库（设备配置模板/IP-VLAN 拓扑规划/故障 runbook/"
@@ -589,6 +668,10 @@ class OpsToolkit:
             "trace_path": self._trace_path,
             "get_alert_groups": self._get_alert_groups,
             "get_notify_status": self._get_notify_status,
+            "get_change_capabilities": self._get_change_capabilities,
+            "get_network_settings": self._get_network_settings,
+            "get_changes": self._get_changes,
+            "get_incidents": self._get_incidents,
             "search_knowledge": self._search_knowledge,
             "mcp_list_tools": self._mcp_list_tools,
             "mcp_list_dir": self._mcp_list_dir,
@@ -1481,6 +1564,97 @@ class OpsToolkit:
         return data, summary
 
     # ------------------------------------------------------------------ #
+    # 真实运维：变更能力 / 网络级设置 / 变更历史 / 故障单（只读）
+    # ------------------------------------------------------------------ #
+    def _get_change_capabilities(self, args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+        payload = self._backend.get("/api/changes/capabilities")
+        reasons = [str(item) for item in payload.get("reasons") or []]
+        kinds = [
+            {
+                "kind": kind.get("kind"),
+                "label": kind.get("label"),
+                "available": bool(kind.get("available")),
+            }
+            for kind in payload.get("kinds") or []
+            if isinstance(kind, dict)
+        ]
+        data = {
+            "data_source": self.mode,
+            "available": bool(payload.get("available")),
+            "reasons": reasons,
+            "driver": payload.get("driver"),
+            "nc_reachable": payload.get("nc_reachable"),
+            "agent_allowed": bool(payload.get("agent_allowed")),
+            "kinds": kinds,
+        }
+        if data["available"]:
+            summary = "变更能力可用：%s" % "、".join(
+                kind["label"] for kind in kinds if kind["available"]
+            )
+        else:
+            summary = "变更不可用：%s" % ("；".join(reasons) or "原因未知")
+        if data["agent_allowed"]:
+            summary += "；已允许 AI 助手发起变更（仍需用户确认）"
+        else:
+            summary += "；AI 助手只能提议变更，由人在变更管理页执行"
+        return data, summary
+
+    def _get_network_settings(self, args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+        payload = self._backend.get("/api/changes/settings")
+        settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+        data = {
+            "data_source": self.mode,
+            "settings": settings,
+            "writable": bool(payload.get("writable")),
+        }
+        summary = "当前网络级设置：" + "；".join(
+            "{}={}".format(group, _setting_value_text(value)) for group, value in settings.items()
+        )
+        return data, summary
+
+    def _get_changes(self, args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+        limit = _optional_int(args, "limit", default=10, minimum=1, maximum=50)
+        payload = self._backend.get("/api/changes", params={"limit": limit})
+        changes = [
+            self._trim_change(item)
+            for item in (payload.get("changes") or [])[:limit]
+            if isinstance(item, dict)
+        ]
+        data = {"data_source": self.mode, "count": len(changes), "changes": changes}
+        summary = "最近 %d 条变更" % len(changes)
+        latest = next((item for item in changes if item.get("status") == "verified"), None)
+        if latest is not None:
+            summary += "；最近一次已验证：#%s %s" % (latest.get("id"), latest.get("title"))
+        return data, summary
+
+    def _get_incidents(self, args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+        limit = _optional_int(args, "limit", default=20, minimum=1, maximum=100)
+        status = _optional_str(args, "status")
+        params: Dict[str, Any] = {"limit": limit}
+        if status:
+            params["status"] = status
+        payload = self._backend.get("/api/incidents", params=params)
+        incidents = [
+            self._trim_incident(item)
+            for item in (payload.get("incidents") or [])[:limit]
+            if isinstance(item, dict)
+        ]
+        metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
+        data = {
+            "data_source": self.mode,
+            "count": len(incidents),
+            "incidents": incidents,
+            "metrics": metrics,
+        }
+        summary = "故障单 %d 条" % len(incidents)
+        if metrics:
+            summary += "；24 小时：未处理 %s，平均响应 MTTA %s 分钟，平均恢复 MTTR %s 分钟，SLA 达成率 %s%%" % (
+                metrics.get("unresolved"), metrics.get("mtta_minutes"),
+                metrics.get("mttr_minutes"), metrics.get("sla_compliance"),
+            )
+        return data, summary
+
+    # ------------------------------------------------------------------ #
     # W12：内置知识库检索（轻量 RAG，只读）
     # ------------------------------------------------------------------ #
     def _search_knowledge(self, args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
@@ -1757,6 +1931,31 @@ class OpsToolkit:
         return {key: entry.get(key) for key in keys if key in entry}
 
     @staticmethod
+    def _trim_change(item: Dict[str, Any]) -> Dict[str, Any]:
+        keys = ("id", "title", "kind", "status", "operator", "source", "error",
+                "created_at", "updated_at", "payload")
+        trimmed = {key: item.get(key) for key in keys if key in item}
+        history = item.get("history") if isinstance(item.get("history"), list) else None
+        result = item.get("result") if isinstance(item.get("result"), dict) else {}
+        if history is None and isinstance(result.get("history"), list):
+            history = result.get("history")
+        if history:
+            trimmed["history"] = [
+                {"event": row.get("event"), "operator": row.get("operator"), "detail": row.get("detail")}
+                for row in history[-6:]
+                if isinstance(row, dict)
+            ]
+        return trimmed
+
+    @staticmethod
+    def _trim_incident(item: Dict[str, Any]) -> Dict[str, Any]:
+        keys = ("id", "title", "severity", "status", "status_label", "assignee",
+                "device_id", "opened_at", "age_minutes", "sla_minutes",
+                "sla_remaining_minutes", "breached", "escalation_level", "mtta_minutes",
+                "mttr_minutes", "resolution")
+        return {key: item.get(key) for key in keys if key in item}
+
+    @staticmethod
     def _trim_device(device: Dict[str, Any]) -> Dict[str, Any]:
         keys = (
             "id",
@@ -1933,6 +2132,21 @@ def _optional_str(args: Dict[str, Any], key: str) -> Optional[str]:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _setting_value_text(value: Any) -> str:
+    """网络级设置的取值写成一行（列表组用逗号连起来，空值写"未配置"）。"""
+    if isinstance(value, list):
+        items = [
+            "/".join(str(item.get(key)) for key in sorted(item) if item.get(key) not in (None, ""))
+            for item in value
+            if isinstance(item, dict) and any(v not in (None, "") for v in item.values())
+        ]
+        return "[" + "，".join(items) + "]" if items else "未配置"
+    if isinstance(value, dict):
+        pairs = ["{}={}".format(key, val) for key, val in value.items() if val not in (None, "")]
+        return "，".join(pairs) if pairs else "未配置"
+    return str(value) if value not in (None, "") else "未配置"
 
 
 def _optional_int(

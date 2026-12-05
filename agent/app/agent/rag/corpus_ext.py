@@ -313,11 +313,24 @@ EXTRA_DOCS: List[Dict[str, Any]] = [
     },
     {
         "doc_id": "CONSTRAINT-EVAL",
-        "title": "38 场景评测与质量门",
+        "title": "42 场景评测与质量门",
         "source": "项目约束",
         "sections": [
-            _sec("场景构成", "38 = 20 排障 + 10 多 Agent + 5 只读(W10) + 3 RAG；覆盖主机离线/设备不可达/链路/端口/路由/VLAN/风暴/CPU/带宽。"),
+            _sec("场景构成", "42 = 20 排障 + 10 多 Agent + 5 只读(W10) + 3 RAG + 4 真实运维（网络级设置下发 / 变更回滚 / 故障单）；排障覆盖主机离线/设备不可达/链路/端口/路由/VLAN/风暴/CPU/带宽。"),
             _sec("指标", "根因命中、设备定位、证据覆盖、动作正确率、自动执行违规=0；mock 离线可重复；langgraph/classic 双引擎对照。"),
+        ],
+    },
+    {
+        "doc_id": "CONSTRAINT-REAL-OPS",
+        "title": "真实运维能力与边界（变更闭环 / 故障单 / 维护窗口）",
+        "source": "项目约束",
+        "sections": [
+            _sec("变更闭环", "能下发的只有 NC 网络级设置（NTP/Syslog/NetFlow/DNS/AAA）和设备纳管；流程是 预检→下发→回读验证→不一致自动回滚，每次变更落 change_records 并写审计，回滚按后进先出。"),
+            _sec("验证口径", "回读核对的是 NC 侧保存值；NC API 读不到设备 running-config，设备侧是否生效要人工在设备上确认。PUT 是合并语义，清空要提交空字符串。"),
+            _sec("不可用", "QoS 策略接口在 PT 9.0.0 的 NC 上返回畸形响应，不可用；也没有任意 CLI 下发、接口计数器和日志导出。"),
+            _sec("故障单", "INCIDENT_SEVERITIES 里的告警自动建故障单，告警恢复后自动置为已解决；认领/分派/解决/关闭都写时间线；SLA 默认 60 分钟，未认领按 ESCALATION_MINUTES 逐级升级通知；统计 MTTA（平均响应）与 MTTR（平均恢复）。"),
+            _sec("维护窗口", "窗口内告警照常入库和展示，只是不通知、不自动建单；不改告警数据，窗口结束后仍 active 的告警由对账自然建单。"),
+            _sec("AI 边界", "Agent 对网络变更只生成确认卡片（danger=true，改到真实网络）；AGENT_NETWORK_CHANGES=false 时后端拒绝 AI 发起，须由人在变更管理页执行。"),
         ],
     },
     {

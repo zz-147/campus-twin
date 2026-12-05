@@ -165,7 +165,15 @@ class TestMigrationV3ToV4:
         assert rows[0]["silenced_at"] is None
         meta = store.stats()["meta"]
         assert meta.get("schema_version") == str(SCHEMA_VERSION)
-        assert SCHEMA_VERSION == 4
+        assert SCHEMA_VERSION == 5
+
+        # v5 新增的三张运维表也一并建好（变更记录 / 故障单 / 维护窗口）
+        stats = store.stats()
+        assert stats["change_rows"] == 0
+        assert stats["open_incident_rows"] == 0
+        assert store.load_changes() == []
+        assert store.load_incidents() == []
+        assert store.load_windows() == []
 
         # scene_config / audit_log 新表存在（scene 首次访问自动 seed 4 楼栋/12 设备）
         assert store.scene_version() == 0
@@ -181,4 +189,4 @@ class TestMigrationV3ToV4:
 
 
 def test_schema_version_constant():
-    assert SCHEMA_VERSION == 4
+    assert SCHEMA_VERSION == 5

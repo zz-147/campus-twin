@@ -17,6 +17,7 @@ import copy
 import json
 import math
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -66,6 +67,12 @@ W10_CATEGORIES: Tuple[str, ...] = (
     "notify",
 )
 
+#: 真实运维场景类别（变更闭环 / 故障单：s39-s42；注入 ``ops`` 状态，只生成确认卡片）
+OPS_CATEGORIES: Tuple[str, ...] = (
+    "ops_change",
+    "ops_incident",
+)
+
 _TZ = timezone(timedelta(hours=8))
 
 
@@ -100,7 +107,8 @@ def build_scenario_snapshot(
 
     - 排障类场景（s01-s20）：注入 ``fault``；
     - W9 场景（s21-s30）：``fault`` 可省略，注入 ``w9``（新设备/告警/场景 pending 等）；
-    - W10 场景（s31-s35）：额外支持 ``w10``（通知状态等只读接口状态）。
+    - W10 场景（s31-s35）：额外支持 ``w10``（通知状态等只读接口状态）；
+    - 真实运维场景（s39-s42）：注入 ``ops``（网络级设置现值 / 变更历史 / 故障单）。
     """
     result = copy.deepcopy(snapshot)
     fault = scenario.get("fault") or {}
@@ -115,6 +123,9 @@ def build_scenario_snapshot(
     w10_state = scenario.get("w10") or {}
     if isinstance(w10_state, dict) and w10_state:
         _apply_w10_state(result, w10_state)
+    ops_state = scenario.get("ops") or {}
+    if isinstance(ops_state, dict) and ops_state:
+        _apply_ops_state(result, ops_state)
     return result
 
 
@@ -765,6 +776,47 @@ def _apply_w10_state(snapshot: Dict[str, Any], w10: Dict[str, Any]) -> None:
     payload = w10.get("alert_groups")
     if isinstance(payload, list):
         snapshot["alert_groups_override"] = payload
+
+
+# --------------------------------------------------------------------------- #
+# 真实运维场景状态注入（变更闭环 / 故障单）
+# --------------------------------------------------------------------------- #
+#: 故障单里以"N 分钟前"声明的时刻字段（相对评测时刻，保证多次运行结果一致）
+_INCIDENT_RELATIVE_KEYS = ("opened", "acknowledged", "resolved", "closed", "sla_breached")
+
+
+def _apply_ops_state(snapshot: Dict[str, Any], ops: Dict[str, Any]) -> None:
+    """注入 ``ops``：网络级设置现值 / 变更历史 / 故障单（带"现在"锚点）。
+
+    故障单的时刻用 ``*_minutes_ago`` 声明，注入时换算成相对"现在"的时间戳，并把
+    ``now`` 锚点一并写进快照——fixture 后端算"已用时 / 24 小时统计"时用这个锚点，
+    而不是真实时钟，所以同一场景多次运行的回答完全一致。
+    """
+    now = time.time()
+    block: Dict[str, Any] = {
+        "now": now,
+        "agent_network_changes": bool(ops.get("agent_network_changes", False)),
+        "changes": copy.deepcopy(list(ops.get("changes") or [])),
+        "incidents": [],
+    }
+    if isinstance(ops.get("settings"), dict):
+        block["settings"] = copy.deepcopy(ops["settings"])
+    for index, spec in enumerate(ops.get("incidents") or [], start=1):
+        if not isinstance(spec, dict):
+            continue
+        row = {key: value for key, value in spec.items() if not key.endswith("_minutes_ago")}
+        row.setdefault("id", index)
+        for key in _INCIDENT_RELATIVE_KEYS:
+            minutes = spec.get(key + "_minutes_ago")
+            if minutes is not None:
+                row[key + "_at"] = now - float(minutes) * 60.0
+        row.setdefault("status", "open")
+        row.setdefault("severity", "warning")
+        row.setdefault("sla_minutes", 60)
+        row.setdefault("escalation_level", 0)
+        row.setdefault("timeline", [])
+        block["incidents"].append(row)
+    snapshot["ops"] = block
 
 
 def _inject_alert(snapshot: Dict[str, Any], spec: Dict[str, Any], base_time: float) -> None:

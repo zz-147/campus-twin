@@ -22,6 +22,152 @@ from app.ai_summary import SummaryClient
 
 logger = logging.getLogger("campus_twin.inspection")
 
+# 巡检检查项的权重（满分 100）：pass 得全分，warn 得半分，fail 不得分
+CHECK_WEIGHTS = {
+    "device_reachability": 25,
+    "host_reachability": 15,
+    "link_status": 10,
+    "active_alerts": 20,
+    "collection": 10,
+    "nc_issues": 5,
+    "pending_devices": 0,
+    "open_incidents": 10,
+    "change_failures": 5,
+    "maintenance_windows": 0,
+}
+GRADE_LABELS = ((90, "优"), (75, "良"), (60, "中"), (0, "差"))
+CHECK_STATUS_LABELS = {"pass": "通过", "warn": "注意", "fail": "异常"}
+
+
+def _check(
+    checks: List[Dict[str, Any]], cid: str, title: str, category: str,
+    status: str, detail: str,
+) -> None:
+    checks.append({
+        "id": cid, "title": title, "category": category, "status": status,
+        "detail": detail, "weight": CHECK_WEIGHTS.get(cid, 0),
+        "status_label": CHECK_STATUS_LABELS[status],
+    })
+
+
+def build_checks(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """把一份巡检数据逐项判定为 pass / warn / fail（纯函数，可单测）。
+
+    ``data`` 的键见 :meth:`InspectionService.build_report`。没有数据（尚未采集）的项
+    记为 warn 而不是 fail：巡检对象还不存在，不等于异常。
+    """
+    checks: List[Dict[str, Any]] = []
+    total = int(data.get("devices_total") or 0)
+    reachable = int(data.get("devices_reachable") or 0)
+    down = max(total - reachable, 0)
+    names = "、".join(data.get("unreachable_names") or [])
+    if total == 0:
+        _check(checks, "device_reachability", "设备可达性", "网络", "warn", "尚未采集到设备")
+    elif down == 0:
+        _check(checks, "device_reachability", "设备可达性", "网络", "pass", "{} 台设备全部可达".format(total))
+    elif down / total <= 0.2:
+        _check(checks, "device_reachability", "设备可达性", "网络", "warn", "{} 台不可达：{}".format(down, names))
+    else:
+        _check(checks, "device_reachability", "设备可达性", "网络", "fail", "{} 台不可达（过半范围）：{}".format(down, names))
+
+    hosts_total = int(data.get("hosts_total") or 0)
+    hosts_failed = int(data.get("hosts_failed") or 0)
+    if hosts_total == 0:
+        _check(checks, "host_reachability", "主机可达性", "网络", "pass", "拓扑中没有主机，跳过")
+    elif hosts_failed == 0:
+        _check(checks, "host_reachability", "主机可达性", "网络", "pass", "{} 台主机全部可达".format(hosts_total))
+    elif hosts_failed / hosts_total <= 0.5:
+        _check(checks, "host_reachability", "主机可达性", "网络", "warn", "{} 台主机失联".format(hosts_failed))
+    else:
+        _check(checks, "host_reachability", "主机可达性", "网络", "fail", "{}/{} 台主机失联".format(hosts_failed, hosts_total))
+
+    links_total = int(data.get("links_total") or 0)
+    links_down = int(data.get("links_down") or 0)
+    if links_down == 0:
+        _check(checks, "link_status", "链路状态", "网络", "pass", "{} 条链路全部 up".format(links_total))
+    else:
+        _check(checks, "link_status", "链路状态", "网络", "fail" if links_down >= 3 else "warn",
+               "{} 条链路 down".format(links_down))
+
+    active = int(data.get("active_alerts") or 0)
+    active_critical = int(data.get("active_critical") or 0)
+    if active == 0:
+        _check(checks, "active_alerts", "活跃告警", "告警", "pass", "当前没有活跃告警")
+    elif active_critical == 0:
+        _check(checks, "active_alerts", "活跃告警", "告警", "warn", "活跃告警 {} 条（无严重级）".format(active))
+    else:
+        _check(checks, "active_alerts", "活跃告警", "告警", "fail", "活跃告警 {} 条，其中严重级 {} 条".format(active, active_critical))
+
+    if data.get("stale"):
+        _check(checks, "collection", "采集链路", "采集", "fail", "采集异常，展示的是上次快照（连续失败 {} 轮）".format(data.get("consecutive_failures")))
+    else:
+        polls = int(data.get("polls") or 0)
+        errors = int(data.get("collect_errors") or 0)
+        if polls and errors / polls > 0.1:
+            _check(checks, "collection", "采集链路", "采集", "warn", "累计 {} 轮，失败 {} 次".format(polls, errors))
+        else:
+            _check(checks, "collection", "采集链路", "采集", "pass", "采集正常（累计 {} 轮）".format(polls))
+
+    issues_total = int(data.get("issues_total") or 0)
+    stale_issues = int(data.get("stale_issues") or 0)
+    if issues_total == 0:
+        _check(checks, "nc_issues", "NC 健康问题", "采集", "pass", "NC 没有记录健康问题")
+    else:
+        _check(checks, "nc_issues", "NC 健康问题", "采集", "warn",
+               "NC 健康问题 {} 条（其中 {} 条 NC 记录滞后）".format(issues_total, stale_issues))
+
+    pending = int(data.get("pending_count") or 0)
+    _check(checks, "pending_devices", "设备归属", "配置", "warn" if pending else "pass",
+           "{} 台新设备待确认归属" .format(pending) if pending else "所有设备都已归属到楼栋")
+
+    metrics = data.get("incident_metrics")
+    if not metrics:
+        _check(checks, "open_incidents", "故障单", "运维", "pass", "没有未处理的故障单")
+    else:
+        unresolved = int(metrics.get("unresolved") or 0)
+        breached = int(metrics.get("sla_breached") or 0)
+        if breached:
+            _check(checks, "open_incidents", "故障单", "运维", "fail",
+                   "未处理 {} 单，{} 单已超过 SLA".format(unresolved, breached))
+        elif unresolved:
+            _check(checks, "open_incidents", "故障单", "运维", "warn", "未处理故障单 {} 张".format(unresolved))
+        else:
+            _check(checks, "open_incidents", "故障单", "运维", "pass", "24 小时内 {} 张故障单均已解决".format(metrics.get("resolved") or 0))
+
+    failed = int(data.get("failed_changes") or 0)
+    rollback_failed = int(data.get("rollback_failed_changes") or 0)
+    if rollback_failed:
+        _check(checks, "change_failures", "变更执行", "运维", "fail", "{} 次变更回滚失败，需要人工处理".format(rollback_failed))
+    elif failed:
+        _check(checks, "change_failures", "变更执行", "运维", "warn", "24 小时内 {} 次变更未成功".format(failed))
+    else:
+        _check(checks, "change_failures", "变更执行", "运维", "pass", "24 小时内没有失败的变更")
+
+    active_windows = data.get("active_windows") or []
+    if active_windows:
+        _check(checks, "maintenance_windows", "维护窗口", "运维", "warn", "维护进行中：{}".format("、".join(active_windows)))
+    else:
+        _check(checks, "maintenance_windows", "维护窗口", "运维", "pass", "当前没有维护窗口")
+    return checks
+
+
+def score_checks(checks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """按权重把检查结果折算成 0~100 的健康得分。"""
+    weight = sum(int(item.get("weight") or 0) for item in checks)
+    gained = sum(
+        int(item.get("weight") or 0) * (1.0 if item["status"] == "pass" else 0.5 if item["status"] == "warn" else 0.0)
+        for item in checks
+    )
+    score = round(gained / weight * 100) if weight else 100
+    grade = next(label for threshold, label in GRADE_LABELS if score >= threshold)
+    return {
+        "score": score,
+        "grade": grade,
+        "passed": sum(1 for item in checks if item["status"] == "pass"),
+        "warned": sum(1 for item in checks if item["status"] == "warn"),
+        "failed": sum(1 for item in checks if item["status"] == "fail"),
+    }
+
 
 class InspectionService:
     """巡检报告服务：build_report 是纯计算，run_once 负责落盘与推送。"""
@@ -35,11 +181,18 @@ class InspectionService:
         notify,
         pipeline,
         summary_client: Optional[SummaryClient] = None,
+        incidents: Any = None,
+        changes: Any = None,
+        maintenance: Any = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self.notify = notify
         self.pipeline = pipeline
+        # 真实运维三项（故障单 / 变更 / 维护窗口）纳入检查表；不传则按"无数据"处理
+        self.incidents = incidents
+        self.changes = changes
+        self.maintenance = maintenance
         self.latest: Optional[Dict[str, Any]] = None
         self.history: List[Dict[str, Any]] = []
         self.run_count: int = 0
@@ -135,11 +288,18 @@ class InspectionService:
         summary.append(
             "24 小时告警 {} 条，当前活跃 {} 条".format(trend.get("total", 0), stats.get("active", 0))
         )
-        flaps = self.store.alert_flaps(hours=24.0, top=3)
-        if flaps:
+        # “抖动”指同一条告警 24 小时内反复出现（≥2 次）；只出现过一次的算普通告警，不列进来
+        flapping = [
+            item for item in self.store.alert_flaps(hours=24.0, top=3)
+            if int(item.get("count") or 0) >= 2
+        ]
+        if flapping:
             summary.append(
                 "抖动最多：{}".format(
-                    "、".join("{}×{}".format(item["dedup_key"], item["count"]) for item in flaps)
+                    "、".join(
+                        "{}×{}".format(item.get("title") or item["dedup_key"], item["count"])
+                        for item in flapping
+                    )
                 )
             )
         stale = status.get("stale")
@@ -156,9 +316,54 @@ class InspectionService:
                 "NC 健康问题 {} 条（其中 {} 条 NC 记录滞后）".format(issues_total, stale_issues)
             )
 
+        # 逐项检查表 + 健康得分：同一份数据按固定口径逐项判定，不靠大模型下结论
+        links = list(state.topology.links) if getattr(state, "topology", None) is not None else []
+        check_data: Dict[str, Any] = {
+            "devices_total": total,
+            "devices_reachable": reachable,
+            "unreachable_names": [
+                (device.hostname or device.management_ip or device.id)
+                for device in devices
+                if (device.reachability or "").lower() != "reachable"
+            ][:5],
+            "hosts_total": hosts_total,
+            "hosts_failed": max(hosts_total - hosts_ok, 0),
+            "links_total": len(links),
+            "links_down": sum(1 for link in links if str(link.link_status or "").lower() == "down"),
+            "active_alerts": stats.get("active", 0),
+            "active_critical": sum(
+                1 for row in self.store.load_alerts(limit=500, state="active")
+                if str(row.get("severity") or "").lower() == "critical"
+            ),
+            "stale": stale,
+            "consecutive_failures": status.get("consecutive_failures"),
+            "polls": status.get("polls"),
+            "collect_errors": status.get("collect_errors"),
+            "issues_total": issues_total,
+            "stale_issues": stale_issues,
+            "pending_count": self._pending_count(),
+            **self._ops_context(),
+        }
+        checks = build_checks(check_data)
+        scoring = score_checks(checks)
+        summary.insert(0, "健康得分 {} 分（{}）：{} 项通过，{} 项注意，{} 项异常".format(
+            scoring["score"], scoring["grade"], scoring["passed"], scoring["warned"], scoring["failed"]
+        ))
+
         return {
             "generated_at": time.time(),
             "trigger": trigger,
+            "score": scoring["score"],
+            "grade": scoring["grade"],
+            "checks": checks,
+            "incidents": check_data.get("incident_metrics"),
+            "changes": {
+                "failed_24h": check_data.get("failed_changes") or 0,
+                "rollback_failed": check_data.get("rollback_failed_changes") or 0,
+            },
+            "maintenance": {
+                "active": check_data.get("active_windows") or [],
+            },
             "devices": {
                 "total": total,
                 "reachable": reachable,
@@ -175,7 +380,7 @@ class InspectionService:
                 "cleared": stats.get("cleared", 0),
                 "last24h": trend.get("total", 0),
                 "by_type": self.store.alert_counts(hours=24.0),
-                "top_flaps": flaps,
+                "top_flaps": flapping,
             },
             "issues": {"active": issues_total, "stale_source": stale_issues},
             "collection": {
@@ -187,6 +392,50 @@ class InspectionService:
             },
             "summary": summary,
         }
+
+    def _pending_count(self) -> int:
+        """尚未确认归属的新设备数（场景服务不可用时按 0 处理）。"""
+        scene = getattr(self.pipeline, "scene", None) if self.pipeline is not None else None
+        try:
+            return int(scene.pending_devices().get("count") or 0) if scene is not None else 0
+        except Exception:  # noqa: BLE001 - 巡检不应因场景服务异常而失败
+            logger.debug("读取待确认设备失败", exc_info=True)
+            return 0
+
+    def _ops_context(self) -> Dict[str, Any]:
+        """故障单 / 变更 / 维护窗口的巡检输入；任一服务异常只影响它自己那一项。"""
+        context: Dict[str, Any] = {
+            "incident_metrics": None, "failed_changes": 0,
+            "rollback_failed_changes": 0, "active_windows": [],
+        }
+        if self.incidents is not None:
+            try:
+                context["incident_metrics"] = self.incidents.metrics(hours=24.0)
+            except Exception:  # noqa: BLE001
+                logger.debug("读取故障单统计失败", exc_info=True)
+        if self.changes is not None:
+            try:
+                since = time.time() - 86400.0
+                rows = [
+                    row for row in self.changes.list_changes(limit=200)
+                    if float(row.get("created_at") or 0) >= since
+                    and row.get("status") in ("failed", "rollback_failed", "rolled_back")
+                ]
+                context["failed_changes"] = len(rows)
+                context["rollback_failed_changes"] = sum(
+                    1 for row in rows if row.get("status") == "rollback_failed"
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("读取变更历史失败", exc_info=True)
+        if self.maintenance is not None:
+            try:
+                context["active_windows"] = [
+                    str(window.get("name") or "")
+                    for window in self.maintenance.list_windows() if window.get("active_now")
+                ]
+            except Exception:  # noqa: BLE001
+                logger.debug("读取维护窗口失败", exc_info=True)
+        return context
 
     async def run_once(self, trigger: str = "manual") -> Dict[str, Any]:
         """生成一份报告：落盘 + 推送通知 + 缓存。"""
@@ -288,6 +537,8 @@ class InspectionService:
             out.append({
                 "generated_at": report.get("generated_at"),
                 "trigger": report.get("trigger"),
+                "score": report.get("score"),
+                "grade": report.get("grade"),
                 "summary": report.get("summary"),
                 "devices": report.get("devices"),
                 "hosts": report.get("hosts"),

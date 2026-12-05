@@ -56,7 +56,51 @@ def test_alert_counts_and_flaps(tmp_path):
     counts = store.alert_counts(hours=1.0)
     assert counts == {"device_unreachable": 3, "host_down": 1}
     flaps = store.alert_flaps(hours=1.0, top=3)
-    assert flaps[0] == {"dedup_key": "device_unreachable:dev1", "count": 3}
+    assert flaps[0] == {"dedup_key": "device_unreachable:dev1", "title": "t", "count": 3}
+
+
+def test_alert_flaps_title_comes_from_latest_row(tmp_path):
+    store = Store(str(tmp_path / "campus.db"))
+    store.init_db()
+    now = time.time()
+    # 同一条告警出现三次，主机名中途被纠正：标题要取最新一行
+    store.save_alert_events([
+        Alert(alert_type="device_unreachable", severity="critical", title="设备不可达：SW-OLD",
+              dedup_key="device_unreachable:sw-a", created_at=now - 300, observed_at=now - 300),
+        Alert(alert_type="device_unreachable", severity="critical", title="设备不可达：SW-A",
+              dedup_key="device_unreachable:sw-a", created_at=now - 200, observed_at=now - 200),
+        Alert(alert_type="device_unreachable", severity="critical", title="设备不可达：SW-A",
+              dedup_key="device_unreachable:sw-a", created_at=now - 100, observed_at=now - 100),
+    ])
+    flaps = store.alert_flaps(hours=1.0, top=3)
+    assert flaps == [{"dedup_key": "device_unreachable:sw-a", "title": "设备不可达：SW-A", "count": 3}]
+
+
+def test_inspection_lists_only_repeated_alerts_as_flapping(tmp_path):
+    """“抖动”= 同一条告警 24 小时内反复出现；只出现过一次的是普通告警，不该被说成抖动。"""
+    store = Store(str(tmp_path / "campus.db"))
+    store.init_db()
+    now = time.time()
+    store.save_alert_events([
+        Alert(alert_type="host_down", severity="critical", title="主机离线：PC-1",
+              dedup_key="host_down:h1", created_at=now - 50, observed_at=now - 50),
+    ])
+    service = InspectionService(store, Settings(db_path=str(tmp_path / "campus.db")), None, StubPipeline())
+    report = run_async(service.run_once(trigger="schedule"))
+    assert report["alerts"]["top_flaps"] == []
+    assert not any("抖动最多" in line for line in report["summary"])
+
+    # 另一条告警反复出现 2 次：列出来，用标题而不是内部键
+    for offset in (40, 30):
+        store.save_alert_events([
+            Alert(alert_type="device_unreachable", severity="warning", title="设备不可达：SW-A",
+                  dedup_key="device_unreachable:sw-a", created_at=now - offset, observed_at=now - offset),
+        ])
+    report = run_async(service.run_once(trigger="schedule"))
+    assert [item["dedup_key"] for item in report["alerts"]["top_flaps"]] == ["device_unreachable:sw-a"]
+    line = next(item for item in report["summary"] if item.startswith("抖动最多"))
+    assert "设备不可达：SW-A×2" in line
+    assert "device_unreachable:" not in line and "host_down" not in line
 
 
 # --------------------------------------------------------------------------- #

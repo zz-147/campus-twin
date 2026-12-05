@@ -236,6 +236,30 @@ class FixtureBackendClient:
         self._notify: Dict[str, Any] = copy.deepcopy(
             snapshot.get("notify") if isinstance(snapshot.get("notify"), dict) else _default_notify()
         )
+        # ---- 真实运维：变更记录 / 故障单 / 维护窗口（内存状态，语义对齐后端 api_ops.py）----
+        ops_block = snapshot.get("ops") if isinstance(snapshot.get("ops"), dict) else {}
+        self._ops_settings: Dict[str, Any] = copy.deepcopy(
+            ops_block.get("settings")
+            if isinstance(ops_block.get("settings"), dict)
+            else _default_network_settings()
+        )
+        agent_allowed = ops_block.get("agent_network_changes")
+        self._change_capabilities: Dict[str, Any] = copy.deepcopy(
+            ops_block.get("capabilities")
+            if isinstance(ops_block.get("capabilities"), dict)
+            else _default_change_capabilities(agent_allowed)
+        )
+        self._changes: List[Dict[str, Any]] = copy.deepcopy(list(ops_block.get("changes") or []))
+        self._incidents: List[Dict[str, Any]] = copy.deepcopy(
+            list(ops_block.get("incidents") or [])
+        )
+        self._windows: List[Dict[str, Any]] = copy.deepcopy(
+            list(ops_block.get("maintenance_windows") or [])
+        )
+        self._change_seq = _max_id(self._changes)
+        self._incident_seq = _max_id(self._incidents)
+        # "现在"锚点：评测快照会显式给出，保证已用时 / 24 小时统计可重复
+        self._ops_now = float(ops_block.get("now") or 0.0) or time.time()
 
     @property
     def mode(self) -> str:
@@ -346,6 +370,32 @@ class FixtureBackendClient:
         if clean == "/api/notify/status":
             self._require_w10()
             return copy.deepcopy(self._notify)
+        # ---- 真实运维：变更 / 故障单 / 维护窗口 ----
+        if clean == "/api/changes/capabilities":
+            return copy.deepcopy(self._change_capabilities)
+        if clean == "/api/changes/settings":
+            return {
+                "settings": copy.deepcopy(self._ops_settings),
+                "schema": [],
+                "writable": bool(self._change_capabilities.get("available")),
+            }
+        if clean == "/api/changes":
+            limit = max(1, _to_int(params.get("limit"), 50))
+            rows = list(reversed(self._changes))[:limit]
+            return {"count": len(rows), "changes": copy.deepcopy(rows)}
+        if clean.startswith("/api/changes/"):
+            return copy.deepcopy(self._find_change(clean[len("/api/changes/"):]))
+        if clean == "/api/incidents/metrics":
+            return self._incident_metrics()
+        if clean == "/api/incidents":
+            return self._incidents_payload(str(params.get("status") or ""), _to_int(params.get("limit"), 100))
+        if clean.startswith("/api/incidents/"):
+            row = self._find_incident(clean[len("/api/incidents/"):])
+            return self._decorate_incident(row)
+        if clean == "/api/maintenance-windows":
+            return {
+                "count": len(self._windows), "active": 0, "windows": copy.deepcopy(self._windows),
+            }
         raise BackendError("fixture 未实现的接口：%s" % clean)
 
     # ------------------------------------------------------------------ #
@@ -372,6 +422,32 @@ class FixtureBackendClient:
         if clean.startswith("/api/alerts/") and clean.endswith("/restore"):
             alert_id = unquote(clean[len("/api/alerts/") : -len("/restore")])
             return self._alert_restore(alert_id, operator)
+        # ---- 真实运维：变更（默认拒绝 AI 发起，对齐后端 AGENT_NETWORK_CHANGES=false）----
+        if clean == "/api/changes/settings":
+            self._require_network_changes(clean)
+            return self._change_apply(body.get("patch"), operator)
+        if clean == "/api/changes/onboard":
+            self._require_network_changes(clean)
+            return self._change_onboard(body, operator)
+        if clean.startswith("/api/changes/") and clean.endswith("/rollback"):
+            self._require_network_changes(clean)
+            return self._change_rollback(
+                clean[len("/api/changes/") : -len("/rollback")], operator
+            )
+        # ---- 真实运维：故障单 ----
+        if clean == "/api/incidents":
+            return self._incident_create(body, operator)
+        if clean == "/api/incidents/close-resolved":
+            closed = 0
+            for row in [r for r in self._incidents if str(r.get("status")) == "resolved"]:
+                self._incident_transition(row, "close", body, operator)
+                closed += 1
+            return {"closed": closed}
+        if clean.startswith("/api/incidents/") and "/" in clean[len("/api/incidents/") :]:
+            incident_id, action = clean[len("/api/incidents/") :].rsplit("/", 1)
+            return self._incident_transition(
+                self._find_incident(unquote(incident_id)), action, body, operator
+            )
         # ---- 场景配置 ----
         if clean == "/api/scene/buildings":
             return self._scene_add_building(body, operator)
@@ -1040,6 +1116,256 @@ class FixtureBackendClient:
         raise BackendError("HTTP 404：场景中不存在设备（%s）" % name)
 
     # ------------------------------------------------------------------ #
+    # 内部：真实运维（变更 / 故障单；fixture 模拟后端契约）
+    # ------------------------------------------------------------------ #
+    def _require_network_changes(self, path: str) -> None:
+        """对齐后端：AI 发起的网络变更默认被拒（AGENT_NETWORK_CHANGES=false）。"""
+        if not self._change_capabilities.get("agent_allowed"):
+            raise BackendError(
+                "后端返回 HTTP 403（%s）：AI 助手发起的网络变更未启用：AI 只能提议，"
+                "请由人在变更管理页执行（AGENT_NETWORK_CHANGES=true 可开启）" % path
+            )
+
+    def _find_change(self, change_id: str) -> Dict[str, Any]:
+        for row in self._changes:
+            if str(row.get("id")) == str(change_id):
+                return row
+        raise BackendError("后端返回 HTTP 404（/api/changes/%s）：变更记录不存在" % change_id)
+
+    def _new_change(
+        self, kind: str, title: str, status: str, operator: str, payload: Any,
+        before: Any = None,
+    ) -> Dict[str, Any]:
+        now = time.time()
+        self._change_seq += 1
+        record = {
+            "id": self._change_seq, "created_at": now, "updated_at": now,
+            "operator": operator or AGENT_OPERATOR,
+            "source": "agent" if (operator or AGENT_OPERATOR) == AGENT_OPERATOR else str(operator),
+            "kind": kind, "title": title, "status": status, "payload": copy.deepcopy(payload),
+            "before": copy.deepcopy(before), "error": None,
+            "result": {"history": [{"at": now, "event": "verified", "operator": operator, "detail": ""}]},
+        }
+        self._changes.insert(0, record)
+        self._record_audit(
+            "change.apply" if kind == "network_settings" else "change.onboard",
+            "change:%d" % record["id"], title, operator,
+        )
+        return copy.deepcopy(record)
+
+    def _change_apply(self, patch: Any, operator: str) -> Dict[str, Any]:
+        if not isinstance(patch, dict) or not patch:
+            raise BackendError("后端返回 HTTP 422（/api/changes/settings）：变更内容不能为空")
+        before = copy.deepcopy(self._ops_settings)
+        for group, value in patch.items():
+            if isinstance(value, list):
+                self._ops_settings[group] = [
+                    dict(item) for item in value
+                    if isinstance(item, dict) and any(v for v in item.values())
+                ]
+            elif isinstance(value, dict):
+                current = dict(self._ops_settings.get(group) or {})
+                current.update(value)
+                self._ops_settings[group] = current
+        return self._new_change(
+            "network_settings", "下发网络级设置：%s" % json.dumps(patch, ensure_ascii=False),
+            "verified", operator, patch, before,
+        )
+
+    def _change_onboard(self, body: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        ip = str(body.get("ip_address") or "").strip()
+        if not _is_ipv4_text(ip):
+            raise BackendError(
+                "后端返回 HTTP 422（/api/changes/onboard）：设备管理 IP 不是合法的 IPv4 地址：%s"
+                % (ip or "（空）")
+            )
+        record = self._new_change("onboard_device", "纳管设备 %s" % ip, "verified", operator,
+                                  {"ipAddress": ip})
+        record["result"] = {
+            "discoveryId": "900%d" % record["id"], "device": {"hostname": "NEW-%s" % ip},
+        }
+        self._changes[0]["result"] = copy.deepcopy(record["result"])
+        return record
+
+    def _change_rollback(self, change_id: str, operator: str) -> Dict[str, Any]:
+        record = self._find_change(change_id)
+        if str(record.get("status")) == "rolled_back":
+            raise BackendError(
+                "后端返回 HTTP 409（/api/changes/%s/rollback）：变更 #%s 已经回滚过"
+                % (change_id, change_id)
+            )
+        if record.get("kind") == "network_settings" and isinstance(record.get("before"), dict):
+            self._ops_settings = copy.deepcopy(record["before"])
+        record["status"] = "rolled_back"
+        record["updated_at"] = time.time()
+        self._record_audit("change.rollback", "change:%s" % change_id, record.get("title"), operator)
+        return copy.deepcopy(record)
+
+    def _find_incident(self, incident_id: str) -> Dict[str, Any]:
+        for row in self._incidents:
+            if str(row.get("id")) == str(incident_id):
+                return row
+        raise BackendError("后端返回 HTTP 404（/api/incidents/%s）：故障单不存在" % incident_id)
+
+    def _decorate_incident(self, row: Dict[str, Any]) -> Dict[str, Any]:
+        now = self._ops_now
+        item = copy.deepcopy(row)
+        opened = float(item.get("opened_at") or now)
+        status = str(item.get("status") or "open")
+        item["status_label"] = _INCIDENT_STATUS_LABELS.get(status, status)
+        item["age_minutes"] = round(((item.get("resolved_at") or now) - opened) / 60.0, 1)
+        item["breached"] = item.get("sla_breached_at") is not None
+        if item.get("acknowledged_at") is not None:
+            item["mtta_minutes"] = round((float(item["acknowledged_at"]) - opened) / 60.0, 1)
+        if item.get("resolved_at") is not None:
+            item["mttr_minutes"] = round((float(item["resolved_at"]) - opened) / 60.0, 1)
+        item["timeline"] = [
+            {**event, "label": str(event.get("event"))} for event in item.get("timeline") or []
+        ]
+        return item
+
+    def _incidents_payload(self, status: str, limit: int) -> Dict[str, Any]:
+        rows = list(reversed(self._incidents))  # 新的在前
+        wanted = [part.strip() for part in status.split(",") if part.strip()]
+        if wanted:
+            rows = [row for row in rows if str(row.get("status")) in wanted]
+        items = [self._decorate_incident(row) for row in rows[: max(1, limit)]]
+        return {
+            "count": len(items),
+            "incidents": items,
+            "metrics": self._incident_metrics(),
+            "status_labels": _INCIDENT_STATUS_LABELS,
+        }
+
+    def _incident_metrics(self) -> Dict[str, Any]:
+        now = self._ops_now
+        rows = [r for r in self._incidents if float(r.get("opened_at") or 0) >= now - 86400]
+        open_rows = [r for r in rows if str(r.get("status")) == "open"]
+        ack_rows = [r for r in rows if str(r.get("status")) == "acknowledged"]
+        resolved = [r for r in rows if r.get("resolved_at") is not None]
+        mtta = [
+            (float(r["acknowledged_at"]) - float(r["opened_at"])) / 60.0
+            for r in rows if r.get("acknowledged_at") is not None
+        ]
+        mttr = [
+            (float(r["resolved_at"]) - float(r["opened_at"])) / 60.0
+            for r in resolved
+        ]
+        within = sum(
+            1 for r in resolved
+            if float(r["resolved_at"]) <= float(r["opened_at"]) + int(r.get("sla_minutes") or 60) * 60
+        )
+        by_severity: Dict[str, int] = {}
+        for row in rows:
+            key = str(row.get("severity") or "warning")
+            by_severity[key] = by_severity.get(key, 0) + 1
+
+        def mean(values: List[float]) -> Optional[float]:
+            return round(sum(values) / len(values), 1) if values else None
+
+        return {
+            "window_hours": 24.0,
+            "total": len(rows),
+            "open": len(open_rows),
+            "acknowledged": len(ack_rows),
+            "unresolved": len(open_rows) + len(ack_rows),
+            "resolved": len(resolved),
+            "sla_breached": sum(1 for r in rows if r.get("sla_breached_at") is not None),
+            "escalated": sum(1 for r in rows if int(r.get("escalation_level") or 0) > 0),
+            "mtta_minutes": mean(mtta),
+            "mttr_minutes": mean(mttr),
+            "acknowledged_count": len(mtta),
+            "resolved_count": len(mttr),
+            "sla_compliance": round(within / len(resolved) * 100.0, 1) if resolved else None,
+            "by_severity": by_severity,
+        }
+
+    def _incident_create(self, body: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        title = str(body.get("title") or "").strip()
+        if not title:
+            raise BackendError("后端返回 HTTP 422（/api/incidents）：故障标题不能为空")
+        severity = str(body.get("severity") or "warning")
+        if severity not in ("critical", "warning", "info"):
+            raise BackendError("后端返回 HTTP 422（/api/incidents）：severity 只能是 critical / warning / info")
+        now = max(time.time(), self._ops_now)
+        self._incident_seq += 1
+        row: Dict[str, Any] = {
+            "id": self._incident_seq, "dedup_key": None, "title": title[:200], "severity": severity,
+            "status": "open", "alert_type": "manual", "device_id": body.get("device_id"),
+            "opened_at": now, "acknowledged_at": None, "resolved_at": None, "closed_at": None,
+            "assignee": body.get("assignee"), "sla_minutes": 60, "escalation_level": 0,
+            "sla_breached_at": None, "resolution": None,
+            "timeline": [{"at": now, "event": "manual_open", "operator": operator,
+                          "detail": str(body.get("detail") or "")[:300]}],
+        }
+        self._incidents.append(row)
+        self._record_audit("incident.create", "incident:%d" % row["id"], title, operator)
+        return self._decorate_incident(row)
+
+    def _incident_transition(
+        self, row: Dict[str, Any], action: str, body: Dict[str, Any], operator: str
+    ) -> Dict[str, Any]:
+        """故障单状态流转（open → acknowledged → resolved → closed），口径同后端。"""
+        now = max(time.time(), self._ops_now)
+        status = str(row.get("status") or "open")
+        label = _INCIDENT_STATUS_LABELS.get(status, status)
+        incident_id = row.get("id")
+
+        def touch(event: str, detail: str, **fields: Any) -> None:
+            row.setdefault("timeline", []).append(
+                {"at": now, "event": event, "operator": operator, "detail": detail}
+            )
+            row.update(fields)
+
+        if action == "ack":
+            if status != "open":
+                raise BackendError(
+                    "后端返回 HTTP 422（/api/incidents/%s/ack）：故障单 #%s 当前是「%s」，只有待处理的单才能认领"
+                    % (incident_id, incident_id, label)
+                )
+            assignee = str(body.get("assignee") or "").strip() or operator
+            touch("acknowledged", str(body.get("note") or ""), status="acknowledged",
+                  acknowledged_at=now, assignee=assignee)
+        elif action == "assign":
+            assignee = str(body.get("assignee") or "").strip()
+            if not assignee:
+                raise BackendError("后端返回 HTTP 422（/api/incidents/%s/assign）：责任人不能为空" % incident_id)
+            if status not in ("open", "acknowledged"):
+                raise BackendError(
+                    "后端返回 HTTP 422（/api/incidents/%s/assign）：故障单 #%s 已解决或已关闭，不能再分派"
+                    % (incident_id, incident_id)
+                )
+            touch("assigned", assignee, assignee=assignee)
+        elif action == "resolve":
+            if status not in ("open", "acknowledged"):
+                raise BackendError(
+                    "后端返回 HTTP 422（/api/incidents/%s/resolve）：故障单 #%s 当前是「%s」，只有待处理 / 处理中的单才能标记解决"
+                    % (incident_id, incident_id, label)
+                )
+            touch("resolved", str(body.get("note") or ""), status="resolved", resolved_at=now,
+                  resolution=str(body.get("note") or "").strip() or "人工标记解决")
+        elif action == "close":
+            if status != "resolved":
+                raise BackendError(
+                    "后端返回 HTTP 422（/api/incidents/%s/close）：故障单 #%s 当前是「%s」，请先标记为已解决再关闭"
+                    % (incident_id, incident_id, label)
+                )
+            touch("closed", str(body.get("note") or ""), status="closed", closed_at=now)
+        elif action == "notes":
+            note = str(body.get("note") or "").strip()
+            if not note:
+                raise BackendError("后端返回 HTTP 422（/api/incidents/%s/notes）：备注内容不能为空" % incident_id)
+            touch("note", note[:1000])
+        else:
+            raise BackendError("fixture 未实现的写接口：POST /api/incidents/%s/%s" % (incident_id, action))
+        self._record_audit(
+            {"ack": "incident.ack", "assign": "incident.assign", "resolve": "incident.resolve",
+             "close": "incident.close", "notes": "incident.note"}[action],
+            "incident:%s" % incident_id, row.get("title"), operator,
+        )
+        return self._decorate_incident(row)
+
+    # ------------------------------------------------------------------ #
     # 内部：审计
     # ------------------------------------------------------------------ #
     def _record_audit(self, action: str, target: str, detail: str, operator: str) -> None:
@@ -1127,6 +1453,62 @@ def _default_notify() -> Dict[str, Any]:
         "sent_count": 0,
         "url_configured": False,
     }
+
+
+_INCIDENT_STATUS_LABELS = {
+    "open": "待处理", "acknowledged": "处理中", "resolved": "已解决", "closed": "已关闭",
+}
+
+
+def _default_network_settings() -> Dict[str, Any]:
+    """网络级设置的"全部未配置"形态（对齐后端 normalize_settings）。"""
+    return {
+        "ntp": {"serverIp": ""},
+        "syslog": [],
+        "netflow": {"reflectionIp": "", "port": ""},
+        "dns": [],
+        "aaa": {"ipAddress": ""},
+    }
+
+
+def _default_change_capabilities(agent_allowed: Any = None) -> Dict[str, Any]:
+    """变更能力默认值：NC 可写，但 AI 发起的网络变更默认被拒（对齐后端默认配置）。"""
+    return {
+        "available": True,
+        "reasons": [],
+        "driver": "netcon",
+        "nc_reachable": True,
+        "write_enabled": True,
+        "agent_allowed": bool(agent_allowed),
+        "kinds": [
+            {"kind": "network_settings", "label": "网络级设置", "available": True},
+            {"kind": "onboard_device", "label": "设备纳管", "available": True},
+            {"kind": "qos_policy", "label": "QoS 策略", "available": False,
+             "note": "PT 9.0.0 的 NC 该组接口返回畸形响应，不可用"},
+        ],
+        "limits": [
+            "回读验证核对的是 NC 侧保存值；设备 running-config 是否生效需在设备上人工确认",
+            "PUT 为合并语义：只改提交的字段；清空请提交空字符串",
+            "AAA 共享密钥与 QoS 策略不支持经平台修改",
+        ],
+    }
+
+
+def _max_id(rows: List[Dict[str, Any]]) -> int:
+    best = 0
+    for row in rows:
+        try:
+            best = max(best, int(row.get("id") or 0))
+        except (TypeError, ValueError):
+            continue
+    return best
+
+
+def _is_ipv4_text(value: str) -> bool:
+    parts = str(value or "").split(".")
+    if len(parts) != 4:
+        return False
+    return all(part.isdigit() and 0 <= int(part) <= 255 for part in parts)
 
 
 def _default_scene() -> Dict[str, Any]:

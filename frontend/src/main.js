@@ -30,6 +30,7 @@ import { fallbackSceneConfig } from './scene/sceneConfig.js';
 import { CampusScene } from './scene/CampusScene.js';
 import { Hud } from './ui/hud.js';
 import { PageViews } from './ui/pageViews.js';
+import { OpsViews } from './ui/opsViews.js';
 import { TopologyDesigner } from './ui/topologyDesigner.js';
 import { AiPanel } from './ui/aiPanel.js';
 import { NewDevicesBanner } from './ui/newDevices.js';
@@ -67,6 +68,7 @@ let pathPanel = null;
 let obsPanel = null;
 let notifySettings = null;
 let pageViews = null;
+let opsViews = null;
 let topologyDesigner = null;
 let designConfigDevice = null;
 let designAiActionId = null;
@@ -113,6 +115,23 @@ function boot() {
     onRunInspection: () => handleInspection(true),
     onAlertAction: (payload) => handleAlertAction(payload),
   });
+  // 真实运维整页：变更管理（下发 / 回滚 / 纳管）+ 故障单（含维护窗口）
+  opsViews = new OpsViews(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+    // 运维页写操作成功后重拉数据：维护窗口的增删改会反映到告警列表的“维护中”标注
+    onDataChanged: () => client?.refresh(),
+    // 故障单里的 device_id 是 NC 的设备 UUID，按当前快照换算成主机名显示
+    deviceName: (deviceId) => {
+      const target = String(deviceId || '').trim().toLowerCase();
+      const device = (state.snapshot?.devices || []).find(
+        (item) =>
+          String(item.id).toLowerCase() === target ||
+          String(item.hostname).toLowerCase() === target,
+      );
+      return device?.hostname || resolveDeviceName(deviceId);
+    },
+  });
   setView('dashboard');
   // W16：通知设置对话框（懒创建 DOM；配置接口 404 时优雅降级）
   notifySettings = new NotifySettings(document, {
@@ -152,6 +171,8 @@ function boot() {
     onDataChanged: () => {
       hud?.toast('数据已刷新');
       client?.refresh();
+      // AI 确认卡片执行了故障单 / 变更类动作：停在运维页时同步刷新
+      opsViews?.refreshIfVisible();
       // AI 生成的拓扑草案经确认保存后，刷新规划画布（画布页签可见时）
       if (pageViews?.topologyTab === 'design') loadTopologyDesign();
     },
@@ -614,6 +635,8 @@ function setView(name) {
   if (view === 'topology') pageViews?.refreshTopology(state.snapshot);
   if (view === 'devices') pageViews?.refreshDevices(state.snapshot);
   if (view === 'inspection') pageViews?.refreshInspection(admin);
+  if (view === 'changes') opsViews?.refreshChanges();
+  if (view === 'incidents') opsViews?.refreshIncidents();
 }
 
 async function handleInspection(fromPage = false) {
@@ -1035,9 +1058,11 @@ async function handleNewDeviceConfirm({ name, buildingId } = {}) {
   if (!name) return;
   const pending = (state.snapshot?.pendingDevices || []).find((device) => device.name === name);
   const buildings = state.snapshot?.sceneConfig?.buildings || [];
+  // 推断出楼栋的设备按推断结果入楼；没推断出的才退到第一栋楼
   const targetBuildingId =
     buildingId ||
     pending?.buildingId ||
+    pending?.inferredBuildingId ||
     buildings[0]?.id ||
     state.items.find((item) => item.hostname === name)?.buildingId;
   if (!targetBuildingId) {

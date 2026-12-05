@@ -35,6 +35,22 @@ ACTION_TYPES: Tuple[str, ...] = (
     "confirm_scene_device",
     "remove_scene_device",
     "save_topology_draft",
+    # 真实运维：变更闭环 / 故障单
+    "apply_network_settings",
+    "rollback_change",
+    "onboard_device",
+    "ack_incident",
+    "assign_incident",
+    "resolve_incident",
+    "close_incident",
+    "add_incident_note",
+    "create_incident",
+)
+
+#: 会改到真实网络 / NC 的动作：始终按危险操作处理（红色卡片 + 二次确认）。
+#: 后端默认还会拒绝 AI 发起的网络变更（AGENT_NETWORK_CHANGES=false），只能由人执行。
+NETWORK_ACTION_TYPES = frozenset(
+    {"apply_network_settings", "rollback_change", "onboard_device"}
 )
 
 #: 数据治理中真正会删除数据的操作（前端红色高亮）
@@ -46,7 +62,7 @@ DANGER_ACTION_TYPES = frozenset(
         "clear_conversations",
         "remove_scene_device",
     }
-)
+) | NETWORK_ACTION_TYPES
 
 ACTION_LABELS: Dict[str, str] = {
     "clear_cleared_alerts": "清空已恢复告警",
@@ -59,6 +75,15 @@ ACTION_LABELS: Dict[str, str] = {
     "confirm_scene_device": "确认新设备",
     "remove_scene_device": "移除场景设备",
     "save_topology_draft": "保存拓扑规划草案",
+    "apply_network_settings": "下发网络级设置",
+    "rollback_change": "回滚变更",
+    "onboard_device": "设备纳管",
+    "ack_incident": "认领故障单",
+    "assign_incident": "分派故障单",
+    "resolve_incident": "标记故障单已解决",
+    "close_incident": "关闭故障单",
+    "add_incident_note": "故障单备注",
+    "create_incident": "新建故障单",
 }
 
 
@@ -352,6 +377,15 @@ class ActionExecutor:
             "confirm_scene_device": self._confirm_scene_device,
             "remove_scene_device": self._remove_scene_device,
             "save_topology_draft": self._save_topology_draft,
+            "apply_network_settings": self._apply_network_settings,
+            "rollback_change": self._rollback_change,
+            "onboard_device": self._onboard_device,
+            "ack_incident": self._ack_incident,
+            "assign_incident": self._assign_incident,
+            "resolve_incident": self._resolve_incident,
+            "close_incident": self._close_incident,
+            "add_incident_note": self._add_incident_note,
+            "create_incident": self._create_incident,
         }
         # 执行回读验证：action_type -> verifier(params, result, operator) -> (ok, detail)
         self._verifiers = {
@@ -364,6 +398,13 @@ class ActionExecutor:
             "confirm_scene_device": self._verify_scene_device_confirmed,
             "remove_scene_device": self._verify_scene_device_removed,
             "save_topology_draft": self._verify_topology_draft,
+            "apply_network_settings": self._verify_network_settings,
+            "rollback_change": self._verify_change_rolled_back,
+            "onboard_device": self._verify_change_applied,
+            "ack_incident": self._verify_incident("acknowledged"),
+            "assign_incident": self._verify_incident("acknowledged"),
+            "resolve_incident": self._verify_incident("resolved"),
+            "close_incident": self._verify_incident("closed"),
         }
 
     def execute(
@@ -469,6 +510,65 @@ class ActionExecutor:
         )
         return ok, "设计草案 v%s（预期 >= v%s），%d 台设备" % (
             payload.get("version"), expected_version, len(payload.get("devices") or []))
+
+    def _verify_network_settings(self, params, result, operator):
+        """回读 NC 保存值，逐字段核对这次下发的 patch（后端验证过一遍，这里独立复核）。"""
+        patch = params.get("patch") if isinstance(params.get("patch"), dict) else {}
+        payload = self._backend.get("/api/changes/settings")
+        settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+        mismatched = []
+        for group, value in patch.items():
+            actual = settings.get(group)
+            if isinstance(value, list):
+                want = sorted(str(v) for item in value for v in item.values() if v)
+                got = sorted(
+                    str(v) for item in (actual or []) if isinstance(item, dict)
+                    for v in item.values() if v
+                )
+                if want != got:
+                    mismatched.append(group)
+            elif isinstance(value, dict):
+                current = actual if isinstance(actual, dict) else {}
+                for field, field_value in value.items():
+                    if str(current.get(field) or "") != str(field_value or ""):
+                        mismatched.append("{}.{}".format(group, field))
+        status = (result.get("backend") or {}).get("status") or result.get("status")
+        if mismatched:
+            return False, "回读不一致：%s（变更 status=%s）" % ("、".join(mismatched), status)
+        return status == "verified", "变更 #%s status=%s，回读与请求一致" % (
+            result.get("change_id"), status
+        )
+
+    def _verify_change_status(self, change_id: Any, expected: Tuple[str, ...]) -> Tuple[bool, str]:
+        payload = self._backend.get("/api/changes/%s" % quote(str(change_id), safe=""))
+        status = str(payload.get("status") or "")
+        return status in expected, "变更 #%s status=%s" % (change_id, status)
+
+    def _verify_change_rolled_back(self, params, result, operator):
+        return self._verify_change_status(
+            result.get("change_id") or params.get("change_id"), ("rolled_back",)
+        )
+
+    def _verify_change_applied(self, params, result, operator):
+        return self._verify_change_status(
+            result.get("change_id") or params.get("change_id"), ("verified", "unverified")
+        )
+
+    def _verify_incident(self, expected_status: str):
+        def verify(params, result, operator):
+            incident_id = result.get("incident_id") or params.get("incident_id")
+            payload = self._backend.get(
+                "/api/incidents/%s" % quote(str(incident_id), safe="")
+            )
+            status = str(payload.get("status") or "")
+            detail = "故障单 #%s status=%s" % (incident_id, status)
+            if expected_status == "acknowledged" and result.get("assignee"):
+                assignee = str(payload.get("assignee") or "")
+                detail += "，责任人 %s" % (assignee or "未分派")
+                return status == expected_status and assignee == str(result.get("assignee")), detail
+            return status == expected_status, detail
+
+        return verify
 
     @staticmethod
     def _find_scene_device(scene: Dict[str, Any], name: str) -> Optional[Dict[str, Any]]:
@@ -599,6 +699,111 @@ class ActionExecutor:
         result = self._backend.post("/api/topology-design", payload, operator=operator)
         version = result.get("version") if isinstance(result, dict) else None
         return {"backend": result, "version": version}
+
+    # ------------------------------------------------------------------ #
+    # 真实运维：变更闭环（会改到真实网络 / NC，确认卡片为危险操作）
+    # ------------------------------------------------------------------ #
+    def _apply_network_settings(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        """下发网络级设置（POST /api/changes/settings）：后端负责回读验证与自动回滚。"""
+        patch = params.get("patch")
+        if not isinstance(patch, dict) or not patch:
+            raise ActionError("invalid_params", "apply_network_settings 缺少 patch 对象")
+        result = self._backend.post(
+            "/api/changes/settings", {"patch": patch}, operator=operator
+        )
+        backend = result if isinstance(result, dict) else {}
+        return {
+            "backend": backend,
+            "change_id": backend.get("id"),
+            "status": backend.get("status"),
+            "title": backend.get("title"),
+        }
+
+    def _rollback_change(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        change_id = _require_param(params, "change_id")
+        result = self._backend.post(
+            "/api/changes/%s/rollback" % quote(str(change_id), safe=""), {}, operator=operator
+        )
+        backend = result if isinstance(result, dict) else {}
+        return {
+            "backend": backend,
+            "change_id": backend.get("id", change_id),
+            "status": backend.get("status"),
+        }
+
+    def _onboard_device(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        ip_address = _require_param(params, "ip_address")
+        body: Dict[str, Any] = {"ip_address": str(ip_address).strip()}
+        if params.get("credential_id"):
+            body["credential_id"] = str(params["credential_id"])
+        result = self._backend.post("/api/changes/onboard", body, operator=operator)
+        backend = result if isinstance(result, dict) else {}
+        return {
+            "backend": backend,
+            "change_id": backend.get("id"),
+            "status": backend.get("status"),
+            "ip_address": body["ip_address"],
+        }
+
+    # ------------------------------------------------------------------ #
+    # 真实运维：故障单（只改平台自己的工单状态，不碰网络）
+    # ------------------------------------------------------------------ #
+    def _incident_op(
+        self, action: str, params: Dict[str, Any], operator: str, body: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        incident_id = _require_param(params, "incident_id")
+        result = self._backend.post(
+            "/api/incidents/%s/%s" % (quote(str(incident_id), safe=""), action), body,
+            operator=operator,
+        )
+        backend = result if isinstance(result, dict) else {}
+        return {
+            "backend": backend,
+            "incident_id": backend.get("id", incident_id),
+            "status": backend.get("status"),
+            "assignee": backend.get("assignee"),
+        }
+
+    def _ack_incident(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        return self._incident_op("ack", params, operator, {
+            "assignee": str(params.get("assignee") or "").strip() or None,
+            "note": str(params.get("note") or ""),
+        })
+
+    def _assign_incident(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        assignee = _require_param(params, "assignee")
+        return self._incident_op("assign", params, operator, {"assignee": str(assignee).strip()})
+
+    def _resolve_incident(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        return self._incident_op("resolve", params, operator, {
+            "note": str(params.get("note") or ""),
+        })
+
+    def _close_incident(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        return self._incident_op("close", params, operator, {
+            "note": str(params.get("note") or ""),
+        })
+
+    def _add_incident_note(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        note = _require_param(params, "note")
+        return self._incident_op("notes", params, operator, {"note": str(note).strip()})
+
+    def _create_incident(self, params: Dict[str, Any], operator: str) -> Dict[str, Any]:
+        title = _require_param(params, "title")
+        body: Dict[str, Any] = {
+            "title": str(title).strip(),
+            "severity": str(params.get("severity") or "warning"),
+        }
+        for key in ("device_id", "detail", "assignee"):
+            if params.get(key):
+                body[key] = str(params[key])
+        result = self._backend.post("/api/incidents", body, operator=operator)
+        backend = result if isinstance(result, dict) else {}
+        return {
+            "backend": backend,
+            "incident_id": backend.get("id"),
+            "status": backend.get("status"),
+        }
 
 
 def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:

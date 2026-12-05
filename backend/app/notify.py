@@ -64,12 +64,18 @@ FEISHU_SEVERITY_TEMPLATE = {
 }
 #: 恢复卡片固定绿色
 FEISHU_RECOVERY_TEMPLATE = "green"
+#: 运维事件卡片的色调：success=绿 / warning=橙 / danger=红
+EVENT_TONES = ("success", "warning", "danger")
+EVENT_TEMPLATES = {"success": "green", "warning": "orange", "danger": "red"}
+EVENT_LEVELS = {"success": "成功", "warning": "关注", "danger": "紧急"}
 
 #: payload 种类（status().last_payload_kind 的取值）
 PAYLOAD_ALERT = "alert"
 PAYLOAD_RECOVERY = "recovery"
 PAYLOAD_TEST = "test"
 PAYLOAD_REPORT = "report"
+#: 运维事件（变更结果 / 故障单升级 / SLA 违约）：不是告警，不去重、不触发 AI 根因摘要
+PAYLOAD_EVENT = "event"
 
 #: 卡片备注行（固定话术：只通知、不替代平台数据）
 FEISHU_NOTE = "Campus Twin 数字孪生运维平台 · 仅通知，请以平台数据为准"
@@ -405,6 +411,20 @@ class NotifyService:
         if not self.enabled or self._queue is None:
             return False
         return self._put({"kind": PAYLOAD_REPORT, "data": report}, None)
+
+    def enqueue_event(self, event: Dict[str, Any]) -> bool:
+        """把一条运维事件投递为【运维】卡片；通知未开启时返回 False。
+
+        ``event``：``{event, title, tone: success|warning|danger, target, lines: [..]}``。
+        每条事件都应送达（变更被回滚、故障单升级不该被 5 分钟去重吞掉），
+        所以去重键带上事件自身的时间戳。
+        """
+        if not self.enabled or self._queue is None:
+            return False
+        data = dict(event)
+        data.setdefault("at", time.time())
+        key = "event:{}:{}".format(data.get("event") or "ops", data["at"])
+        return self._put({"kind": PAYLOAD_EVENT, "data": data}, key)
 
     def notify_recoveries(self, alerts: Sequence[Any]) -> int:
         """批量投递本轮恢复事件；单轮过多时合并为一张“批量恢复”卡片。
@@ -820,6 +840,53 @@ class NotifyService:
             return {"msgtype": "markdown", "markdown": {"content": markdown}}
         return {"kind": PAYLOAD_REPORT, **view}
 
+    # ---- 运维事件卡片（变更结果 / 故障单升级 / SLA 违约）---------------- #
+    @staticmethod
+    def _event_view(event: Dict[str, Any]) -> Dict[str, Any]:
+        """运维事件 dict -> 卡片展示字段（tone 决定颜色与级别文案）。"""
+        tone = str(event.get("tone") or "warning")
+        if tone not in EVENT_TONES:
+            tone = "warning"
+        lines = [str(line) for line in (event.get("lines") or []) if str(line).strip()]
+        return {
+            "title": str(event.get("title") or "运维事件"),
+            "tone": tone,
+            "level": EVENT_LEVELS[tone],
+            "target": str(event.get("target") or "平台"),
+            "event": str(event.get("label") or event.get("event") or "-"),
+            "time_text": _iso(event.get("at")),
+            "beijing_time": _beijing_time(event.get("at")),
+            "detail": "\n".join(lines) or str(event.get("detail") or "-"),
+        }
+
+    def _payload_for_event(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        view = self._event_view(event)
+        if self.webhook_type == "feishu":
+            return self._feishu_card(
+                kind=PAYLOAD_EVENT,
+                title=view["title"],
+                severity=view["tone"],
+                device=view["target"],
+                rule=view["event"],
+                time_text=view["beijing_time"],
+                detail=view["detail"],
+            )
+        markdown = (
+            "### 【运维】{}\n- **级别**: {}\n- **对象**: {}\n- **事件**: {}\n"
+            "- **时间**: {}\n- **详情**: {}"
+        ).format(
+            view["title"], view["level"], view["target"], view["event"],
+            view["time_text"], view["detail"],
+        )
+        if self.webhook_type == "dingtalk":
+            return {
+                "msgtype": "markdown",
+                "markdown": {"title": "【运维】{}".format(view["title"]), "text": markdown},
+            }
+        if self.webhook_type == "wecom":
+            return {"msgtype": "markdown", "markdown": {"content": markdown}}
+        return {"kind": PAYLOAD_EVENT, **view}
+
     # ---- 飞书 interactive 卡片 ---------------------------------------- #
     @staticmethod
     def _header_title(kind: str, title: str) -> str:
@@ -830,6 +897,8 @@ class NotifyService:
             if title.startswith("【测试】"):
                 return title
             return "【测试】{}".format(title)
+        if kind == PAYLOAD_EVENT:
+            return "【运维】{}".format(title)
         return "【告警】{}".format(title)
 
     @staticmethod
@@ -837,7 +906,15 @@ class NotifyService:
         kind: str, severity: str, device: str, rule: str, time_text: str, detail: str
     ) -> List[Dict[str, Any]]:
         """卡片字段区（告警：级别/设备/规则/时间/详情；恢复：…恢复原因）。"""
-        if kind == PAYLOAD_RECOVERY:
+        if kind == PAYLOAD_EVENT:
+            pairs = [
+                ("级别", EVENT_LEVELS.get(severity, severity) or "-"),
+                ("对象", device),
+                ("事件", rule),
+                ("时间", time_text),
+                ("详情", detail),
+            ]
+        elif kind == PAYLOAD_RECOVERY:
             pairs = [
                 ("级别", "已恢复"),
                 ("设备", device),
@@ -881,6 +958,8 @@ class NotifyService:
         """构造飞书 interactive 卡片封装（webhook 自定义机器人消息体）。"""
         if kind == PAYLOAD_RECOVERY:
             template = FEISHU_RECOVERY_TEMPLATE
+        elif kind == PAYLOAD_EVENT:
+            template = EVENT_TEMPLATES.get(str(severity or ""), "blue")
         else:
             template = FEISHU_SEVERITY_TEMPLATE.get(
                 str(severity or "").lower(), "blue"
@@ -972,6 +1051,8 @@ class NotifyService:
             return self._payload_for_report(data)
         if kind == PAYLOAD_RECOVERY:
             return self._payload_for_recovery(data)
+        if kind == PAYLOAD_EVENT:
+            return self._payload_for_event(data)
         return self._payload_for_alert(data, kind=kind)
 
     async def _fetch_ai_summary(self, alert: Dict[str, Any]) -> None:

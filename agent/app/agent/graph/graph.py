@@ -7,7 +7,7 @@
       │
     classify ──(条件边：按 plan 并行 fan-out，LangGraph Send)──┐
       │        └─► run_diagnosis / run_onboarding / run_scene / run_recon /
-      │            run_steward / run_path_trace / run_alert_groups / run_notify
+      │            run_steward / run_ops / run_path_trace / run_alert_groups / run_notify
       ▼
     aggregate（复用现有汇总/润色逻辑；落库 pending actions）
       │ 条件边：有写操作 → wait_confirm；否则 END
@@ -19,7 +19,7 @@
 
 - **checkpointer**：``langgraph.checkpoint.sqlite.SqliteSaver``，thread_id = conversation_id；
   同一会话多轮续聊、进程重启后仍可恢复（图状态持久化在 agent/data/graph.db）。
-- **工具**：23 个只读工具用 ``langchain_core.tools`` 包装（同名同参数），诊断节点用
+- **工具**：27 个只读工具用 ``langchain_core.tools`` 包装（同名同参数），诊断节点用
   ``ChatOpenAI.bind_tools`` 驱动（真实 provider）；mock 模式复用现有 mock 诊断循环，离线可跑。
 - **回退**：``AGENT_ENGINE=classic`` 时 API 使用原 ``Orchestrator``，行为与 W10 完全一致。
 - **API 契约不变**：ChatOutcome/ChatResponse 字段与 classic 一致。
@@ -79,6 +79,7 @@ ROLE_NODES: Tuple[str, ...] = (
     "recon",
     "steward",
     "topology_plan",
+    "ops",
     "path_trace",
     "alert_groups",
     "notify",
@@ -289,11 +290,12 @@ class LangGraphEngine:
                     raise ProviderUnavailableError(
                         "排障对话需要配置 LLM（LLM_API_KEY）；当前可用的能力：路径追踪、"
                         "告警根因分组、通知状态查询（只读，无需 LLM）、加设备引导、"
-                        "新设备侦察、场景配置、告警/会话数据治理。"
+                        "新设备侦察、场景配置、告警/会话数据治理、"
+                        "变更与故障单处置（生成确认卡片）。"
                     )
                 result = self._delegate._run_diagnosis(question, history, ctx)
             return self._attach_knowledge(question, role, result)
-        if role in ("onboarding", "scene", "recon", "steward", "topology_plan"):
+        if role in ("onboarding", "scene", "recon", "steward", "topology_plan", "ops"):
             result = self._delegate._roles[role].run(ctx)
         elif role == "path_trace":
             result = self._delegate._run_path_trace(question, ctx)
@@ -929,7 +931,7 @@ class LangGraphEngine:
             "mode": "multi_agent",
             "engine": "langgraph",
             "graph_version": GRAPH_VERSION,
-            "roles": ["main", "onboarding", "scene", "recon", "steward", "topology_plan"],
+            "roles": ["main", "onboarding", "scene", "recon", "steward", "topology_plan", "ops"],
             "readonly_capabilities": ["path_trace", "alert_groups", "notify"],
             "provider": provider_info.provider if provider_info else self._settings.provider,
             "model": provider_info.model if provider_info else self._settings.model,
@@ -1030,6 +1032,7 @@ ROLE_LABELS: Dict[str, str] = {
     "recon": "接入侦察 Agent",
     "steward": "数据治理 Agent",
     "topology_plan": "拓扑规划",
+    "ops": "运维变更 Agent",
     "path_trace": "路径追踪",
     "alert_groups": "告警根因分组",
     "notify": "通知状态",

@@ -73,7 +73,9 @@ def test_health_endpoint(client: TestClient) -> None:
     assert "wait_confirm" in body["graph"]["nodes"]
     assert body["conversations"] == 0
     assert body["pending_actions"] == 0
-    assert body["roles"] == ["main", "onboarding", "scene", "recon", "steward"]
+    assert body["roles"] == [
+        "main", "onboarding", "scene", "recon", "steward", "topology_plan", "ops",
+    ]
     serialized = json.dumps(body, ensure_ascii=False)
     assert "sk-" not in serialized
     assert "api_key" not in serialized
@@ -85,13 +87,19 @@ def test_roles_endpoint(client: TestClient) -> None:
     assert body["engine"] == "langgraph"
     assert "wait_confirm" in body["graph"]["nodes"]
     sub_names = [item["name"] for item in body["sub_agents"]]
-    assert sub_names == ["onboarding", "scene", "recon", "steward", "topology_plan"]
+    assert sub_names == ["onboarding", "scene", "recon", "steward", "topology_plan", "ops"]
     readonly_names = [item["name"] for item in body["readonly_capabilities"]]
     assert readonly_names == ["path_trace", "alert_groups", "notify"]
     assert "apply_scene_device" in body["action_types"]
+    assert "apply_network_settings" in body["action_types"]
+    # 会改到真实网络的动作单独标出（前端据此加"影响网络"标识）
+    assert body["network_action_types"] == [
+        "apply_network_settings", "onboard_device", "rollback_change",
+    ]
     assert len(body["diagnosis_tools"]) == 13
     assert len(body["inference_rules"]) == 5
-    assert len(body["all_tools"]) == 23
+    assert len(body["all_tools"]) == 27
+    assert "get_incidents" in body["all_tools"]
     assert "trace_path" in body["all_tools"]
     assert "get_alert_groups" in body["all_tools"]
     assert "get_notify_status" in body["all_tools"]
@@ -325,16 +333,18 @@ def test_providers_endpoint(client: TestClient) -> None:
 
 def test_eval_scenarios_endpoint(client: TestClient) -> None:
     body = client.get("/api/eval/scenarios").json()
-    assert body["count"] == 38
-    assert len(body["scenarios"]) == 38
-    assert body["meta"]["total"] == 38
+    assert body["count"] == 42
+    assert len(body["scenarios"]) == 42
+    assert body["meta"]["total"] == 42
+    ops = [item for item in body["scenarios"] if item["category"] in ("ops_change", "ops_incident")]
+    assert [item["id"] for item in ops] == ["s39", "s40", "s41", "s42"]
 
 
 def test_eval_report_endpoint(client: TestClient) -> None:
     body = client.get("/api/eval/report").json()
     assert "available" in body
     if body["available"]:
-        assert body["report"]["scenarios_total"] == 38
+        assert body["report"]["scenarios_total"] == 42
     else:
         assert "run_eval" in body["note"]
 

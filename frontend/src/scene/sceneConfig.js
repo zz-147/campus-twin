@@ -30,6 +30,21 @@ function lower(value) {
   return str(value).toLowerCase();
 }
 
+/**
+ * 楼栋归属推断结果：后端 /api/scene/pending 给的是对象
+ * { building_id, building_name, rule, confidence }，旧形态可能是纯名字字符串。
+ * 统一成 { id, name }，直接 String() 会得到 "[object Object]"。
+ */
+function buildingRef(value) {
+  if (value && typeof value === 'object') {
+    return {
+      id: str(value.building_id ?? value.buildingId ?? value.id),
+      name: str(value.building_name ?? value.buildingName ?? value.name),
+    };
+  }
+  return { id: '', name: str(value) };
+}
+
 function parseColor(value, fallback) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   const text = str(value);
@@ -60,13 +75,15 @@ function normalizeSceneDevice(raw, buildingId, index) {
     (raw.x !== undefined || raw.z !== undefined
       ? { x: num(raw.x), y: raw.y === undefined ? null : num(raw.y), z: num(raw.z) }
       : null);
+  const inferred = buildingRef(raw.inferred_building ?? raw.inferredBuilding ?? raw.building_name);
   return {
     id: str(raw.id ?? raw.device_id ?? raw.deviceId) || `scene:${buildingId}:${name}:${index}`,
     name,
     type: lower(raw.type ?? raw.device_type ?? raw.deviceType ?? raw.kind),
     status: lower(raw.status) || 'confirmed',
     buildingId: str(raw.building_id ?? raw.buildingId) || buildingId || '',
-    inferredBuilding: str(raw.inferred_building ?? raw.inferredBuilding ?? raw.building_name),
+    inferredBuilding: inferred.name,
+    inferredBuildingId: inferred.id,
     position,
     model: str(raw.model ?? raw.product ?? raw.platform ?? raw.productId),
     ip: str(raw.ip ?? raw.management_ip ?? raw.mgmtIp ?? raw.managementIp),
@@ -125,15 +142,17 @@ export function normalizeScenePending(raw) {
         item.position && typeof item.position === 'object'
           ? normalizePosition(item.position)
           : null;
+      const inferred = buildingRef(
+        item.inferred_building ?? item.inferredBuilding ?? item.building_name ?? item.buildingName,
+      );
       return {
         id: str(item.id) || `pending:${name}:${index}`,
         name,
         type: lower(item.type ?? item.device_type ?? item.deviceType),
         status: 'pending',
         buildingId: str(item.building_id ?? item.buildingId ?? item.inferred_building_id),
-        inferredBuilding: str(
-          item.inferred_building ?? item.inferredBuilding ?? item.building_name ?? item.buildingName,
-        ),
+        inferredBuilding: inferred.name,
+        inferredBuildingId: inferred.id,
         model: str(item.model ?? item.product ?? item.platform),
         ip: str(item.ip ?? item.management_ip ?? item.mgmtIp),
         source: str(item.source) || 'auto-discovery',

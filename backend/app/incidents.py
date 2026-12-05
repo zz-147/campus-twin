@@ -1,0 +1,489 @@
+# -*- coding: utf-8 -*-
+"""故障单：把"值得处理的告警"升级为有人负责的工单，并度量 MTTA / MTTR。
+
+为什么需要故障单
+================
+告警回答"哪里出了问题"，故障单回答"谁在处理、处理到哪一步、花了多久"。
+平台之前只有告警（会自动恢复、会被静默），没有"认领 → 处理 → 解决 → 关闭"的记录，
+也就答不出答辩时最常被问的三个数：平均多久有人响应（MTTA）、平均多久恢复（MTTR）、
+有多少单超时没人管。
+
+生命周期
+========
+::
+
+    open ──认领/分派──> acknowledged ──标记解决──> resolved ──关闭──> closed
+     │                        │
+     └──────── 关联告警恢复时自动 resolved ────────┘
+
+- **自动建单**：``INCIDENT_SEVERITIES``（默认 critical）里的 active 告警在每轮采集后
+  由 :meth:`IncidentService.reconcile` 自动建单；静默的告警、维护窗口内的告警不建单；
+- **自动恢复**：关联告警恢复后，未关闭的单自动置为 resolved（故障没了就是没了，
+  但"关闭"要人来点，方便补处理结论）；
+- **SLA**：从告警首次发生（``opened_at``）起算 ``INCIDENT_SLA_MINUTES``（默认 60），
+  超时未解决记一次违约事件并推送；
+- **超时升级**：未认领的单每到 ``ESCALATION_MINUTES`` 的一级（默认 30/60/120 分钟）
+  推送一次升级通知；认领后不再升级。
+
+通知只发"升级"和"SLA 违约"两类事件：告警本身的卡片已经由通知服务发过，
+这里再发一遍就是刷屏。
+"""
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from .config import Settings
+from .store import Store
+
+logger = logging.getLogger(__name__)
+
+STATUS_LABELS = {"open": "待处理", "acknowledged": "处理中", "resolved": "已解决", "closed": "已关闭"}
+SEVERITY_LABELS = {"critical": "严重", "warning": "警告", "info": "提示"}
+EVENT_LABELS = {
+    "opened": "自动建单",
+    "manual_open": "人工建单",
+    "acknowledged": "认领",
+    "assigned": "分派",
+    "note": "备注",
+    "resolved": "标记解决",
+    "auto_resolved": "关联告警恢复，自动置为已解决",
+    "closed": "关闭",
+    "escalated": "超时升级",
+    "sla_breached": "SLA 违约",
+}
+OPEN_STATES = ("open", "acknowledged")
+
+
+class IncidentError(Exception):
+    """故障单操作不合法；``status`` 是接口层应返回的 HTTP 状态码。"""
+
+    def __init__(self, message: str, status: int = 422) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def _as_dict(alert: Any) -> Dict[str, Any]:
+    if isinstance(alert, dict):
+        return alert
+    dump = getattr(alert, "model_dump", None)
+    return dict(dump()) if callable(dump) else {}
+
+
+def _text(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _mean(values: List[float]) -> Optional[float]:
+    return round(sum(values) / len(values), 1) if values else None
+
+
+class IncidentService:
+    """故障单生命周期 + 超时升级 + MTTA / MTTR 统计。"""
+
+    name = "incidents"
+
+    def __init__(
+        self,
+        store: Store,
+        settings: Settings,
+        *,
+        maintenance: Any = None,
+        notify: Any = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.store = store
+        self.settings = settings
+        self.maintenance = maintenance
+        self.notify = notify
+        self._clock = clock
+        # 供 /api/health 观测
+        self.created_count = 0
+        self.auto_resolved_count = 0
+        self.escalated_count = 0
+        self.sla_breached_count = 0
+
+    # ------------------------------------------------------------------ #
+    # 每轮对账（pipeline 在告警落库后调用）
+    # ------------------------------------------------------------------ #
+    def reconcile(
+        self, active_alerts: Sequence[Any], recovered: Sequence[Any] = ()
+    ) -> Dict[str, int]:
+        """该建单的建单、该恢复的恢复。返回 ``{created, resolved, suppressed}``。"""
+        created = resolved = suppressed = 0
+        active_keys = set()
+        for alert in active_alerts:
+            data = _as_dict(alert)
+            if not data:
+                continue
+            key = _text(data.get("dedup_key"))
+            observed_at = float(data.get("observed_at") or data.get("created_at") or 0.0)
+            if key:
+                active_keys.add(key)
+            if not self._should_open(data):
+                continue
+            if self.maintenance is not None and self.maintenance.is_suppressed(data) is not None:
+                suppressed += 1
+                continue
+            # 关闭过的单不会被同一次告警重新建出来（incident_for_alert 的口径）
+            if key and self.store.incident_for_alert(key, observed_at) is None:
+                self._open_from_alert(data, key)
+                created += 1
+        recoveries = {
+            _text(_as_dict(row).get("dedup_key")): _as_dict(row) for row in recovered
+        } if recovered else {}
+        for incident in self.store.load_incidents(status=",".join(OPEN_STATES)):
+            key = _text(incident.get("dedup_key"))
+            if key and key not in active_keys:
+                self._auto_resolve(incident, recoveries.get(key))
+                resolved += 1
+        return {"created": created, "resolved": resolved, "suppressed": suppressed}
+
+    def _should_open(self, alert: Dict[str, Any]) -> bool:
+        if not _text(alert.get("dedup_key")):
+            return False
+        if str(alert.get("state") or "active") != "active":
+            return False
+        if alert.get("status") == "silenced" or alert.get("deleted_at"):
+            return False
+        severity = str(alert.get("severity") or "").lower()
+        allowed = tuple(s.lower() for s in self.settings.incident_severities)
+        return severity in allowed
+
+    def _open_from_alert(self, alert: Dict[str, Any], key: str) -> int:
+        now = self._clock()
+        opened_at = float(alert.get("observed_at") or alert.get("created_at") or now)
+        incident_id = self.store.create_incident({
+            "dedup_key": key,
+            "title": _text(alert.get("title")) or "未命名故障",
+            "severity": str(alert.get("severity") or "critical"),
+            "status": "open",
+            "alert_type": alert.get("alert_type"),
+            "device_id": alert.get("device_id"),
+            "opened_at": opened_at,
+            "sla_minutes": self.settings.incident_sla_minutes,
+            "timeline": [{
+                "at": now, "event": "opened", "operator": "system",
+                "detail": _text(alert.get("detail"))[:300],
+            }],
+        })
+        self.created_count += 1
+        self.store.add_audit("system", "incident.open", "incident:{}".format(incident_id), {
+            "dedup_key": key, "severity": alert.get("severity"), "title": alert.get("title"),
+        })
+        logger.info("自动创建故障单 #%d：%s", incident_id, alert.get("title"))
+        return incident_id
+
+    def _auto_resolve(self, incident: Dict[str, Any], recovery: Optional[Dict[str, Any]]) -> None:
+        now = self._clock()
+        reason = _text((recovery or {}).get("recovery_detail") or (recovery or {}).get("clear_reason"))
+        self.store.update_incident(
+            incident["id"],
+            status="resolved",
+            resolved_at=now,
+            resolution=reason or "关联告警已恢复",
+            timeline=self._event(incident, "auto_resolved", "system", reason or "关联告警已恢复"),
+        )
+        self.auto_resolved_count += 1
+        self.store.add_audit("system", "incident.resolve", "incident:{}".format(incident["id"]), {
+            "automatic": True, "reason": reason or "关联告警已恢复",
+        })
+
+    # ------------------------------------------------------------------ #
+    # 超时升级 / SLA
+    # ------------------------------------------------------------------ #
+    def check_escalations(self) -> Dict[str, int]:
+        """未认领超时升级 + SLA 违约标记（每轮采集后调用；无变化时不做任何写操作）。"""
+        now = self._clock()
+        escalated = breached = 0
+        thresholds = tuple(self.settings.escalation_minutes)
+        for incident in self.store.load_incidents(status=",".join(OPEN_STATES)):
+            opened_at = float(incident.get("opened_at") or now)
+            elapsed = (now - opened_at) / 60.0
+            incident = dict(incident)
+            # SLA：从告警首次发生起算，超时未解决只记一次
+            sla_minutes = int(incident.get("sla_minutes") or self.settings.incident_sla_minutes)
+            if (
+                sla_minutes > 0
+                and incident.get("sla_breached_at") is None
+                and now >= opened_at + sla_minutes * 60
+            ):
+                breach_at = opened_at + sla_minutes * 60
+                incident = self.store.update_incident(
+                    incident["id"],
+                    sla_breached_at=breach_at,
+                    timeline=self._event(
+                        incident, "sla_breached", "system",
+                        "超过 SLA {} 分钟仍未解决".format(sla_minutes), at=breach_at,
+                    ),
+                ) or incident
+                self.sla_breached_count += 1
+                breached += 1
+                self._emit(
+                    "incident_sla_breached", "danger", "故障单超过 SLA 仍未解决", incident,
+                    ["已超过 {} 分钟".format(sla_minutes), "责任人：{}".format(incident.get("assignee") or "未分派")],
+                )
+            # 升级：只针对尚未认领的单，每到一级推一次
+            if incident.get("acknowledged_at") is None and thresholds:
+                level = sum(1 for minutes in thresholds if elapsed >= minutes)
+                if level > int(incident.get("escalation_level") or 0):
+                    incident = self.store.update_incident(
+                        incident["id"],
+                        escalation_level=level,
+                        escalated_at=now,
+                        timeline=self._event(
+                            incident, "escalated", "system",
+                            "已 {} 分钟无人认领（第 {} 级）".format(int(elapsed), level),
+                        ),
+                    ) or incident
+                    self.escalated_count += 1
+                    escalated += 1
+                    self._emit(
+                        "incident_escalated", "warning" if level == 1 else "danger",
+                        "故障单超时无人认领（第 {} 级升级）".format(level), incident,
+                        ["已过去 {} 分钟，尚无人认领".format(int(elapsed))],
+                    )
+        return {"escalated": escalated, "sla_breached": breached}
+
+    # ------------------------------------------------------------------ #
+    # 人工操作
+    # ------------------------------------------------------------------ #
+    def create_manual(
+        self, *, title: str, severity: str = "warning", device_id: Optional[str] = None,
+        detail: str = "", operator: str = "web-ui", assignee: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """人工建单（电话/口头报障，没有对应告警）。"""
+        title = _text(title)
+        if not title:
+            raise IncidentError("故障标题不能为空")
+        severity = _text(severity).lower() or "warning"
+        if severity not in SEVERITY_LABELS:
+            raise IncidentError("severity 只能是 critical / warning / info")
+        now = self._clock()
+        incident_id = self.store.create_incident({
+            "dedup_key": None,
+            "title": title[:200],
+            "severity": severity,
+            "status": "open",
+            "alert_type": "manual",
+            "device_id": _text(device_id) or None,
+            "opened_at": now,
+            "sla_minutes": self.settings.incident_sla_minutes,
+            "timeline": [{
+                "at": now, "event": "manual_open", "operator": operator, "detail": _text(detail)[:300],
+            }],
+        })
+        if _text(assignee):
+            self.store.update_incident(incident_id, assignee=_text(assignee))
+        self.store.add_audit(operator, "incident.create", "incident:{}".format(incident_id), {
+            "title": title, "severity": severity,
+        })
+        return self.get(incident_id)
+
+    def acknowledge(
+        self, incident_id: int, *, operator: str, assignee: Optional[str] = None, note: str = ""
+    ) -> Dict[str, Any]:
+        incident = self._get(incident_id)
+        if incident.get("status") != "open":
+            raise IncidentError("故障单 #{} 当前是「{}」，只有待处理的单才能认领".format(
+                incident_id, STATUS_LABELS.get(incident.get("status"), incident.get("status"))))
+        now = self._clock()
+        timeline = self._event(incident, "acknowledged", operator, note)
+        fields: Dict[str, Any] = {
+            "status": "acknowledged", "acknowledged_at": now, "timeline": timeline,
+        }
+        owner = _text(assignee) or operator
+        if owner and owner != incident.get("assignee"):
+            fields["assignee"] = owner
+            timeline.append({"at": now, "event": "assigned", "operator": operator, "detail": owner})
+        self.store.update_incident(incident_id, **fields)
+        self.store.add_audit(operator, "incident.ack", "incident:{}".format(incident_id), {
+            "assignee": fields.get("assignee", incident.get("assignee")), "note": note,
+        })
+        return self.get(incident_id)
+
+    def assign(self, incident_id: int, *, operator: str, assignee: str) -> Dict[str, Any]:
+        incident = self._get(incident_id)
+        if incident.get("status") not in OPEN_STATES:
+            raise IncidentError("故障单 #{} 已解决或已关闭，不能再分派".format(incident_id))
+        assignee = _text(assignee)
+        if not assignee:
+            raise IncidentError("责任人不能为空")
+        now = self._clock()
+        self.store.update_incident(
+            incident_id, assignee=assignee,
+            timeline=self._event(incident, "assigned", operator, assignee),
+        )
+        self.store.add_audit(operator, "incident.assign", "incident:{}".format(incident_id), {"assignee": assignee})
+        return self.get(incident_id)
+
+    def resolve(self, incident_id: int, *, operator: str, note: str = "") -> Dict[str, Any]:
+        incident = self._get(incident_id)
+        if incident.get("status") not in OPEN_STATES:
+            raise IncidentError("故障单 #{} 当前是「{}」，只有待处理 / 处理中的单才能标记解决".format(
+                incident_id, STATUS_LABELS.get(incident.get("status"), incident.get("status"))))
+        now = self._clock()
+        self.store.update_incident(
+            incident_id, status="resolved", resolved_at=now,
+            resolution=_text(note) or "人工标记解决",
+            timeline=self._event(incident, "resolved", operator, note or "人工标记解决"),
+        )
+        self.store.add_audit(operator, "incident.resolve", "incident:{}".format(incident_id), {"note": note})
+        return self.get(incident_id)
+
+    def close(self, incident_id: int, *, operator: str, note: str = "") -> Dict[str, Any]:
+        incident = self._get(incident_id)
+        if incident.get("status") != "resolved":
+            raise IncidentError("故障单 #{} 当前是「{}」，请先标记为已解决再关闭".format(
+                incident_id, STATUS_LABELS.get(incident.get("status"), incident.get("status"))))
+        now = self._clock()
+        resolution = _text(incident.get("resolution")) or ""
+        if _text(note):
+            resolution = "{}；{}".format(resolution, _text(note)) if resolution else _text(note)
+        self.store.update_incident(
+            incident_id, status="closed", closed_at=now, resolution=resolution or None,
+            timeline=self._event(incident, "closed", operator, note),
+        )
+        self.store.add_audit(operator, "incident.close", "incident:{}".format(incident_id), {"note": note})
+        return self.get(incident_id)
+
+    def close_resolved(self, *, operator: str) -> int:
+        """批量关闭全部已解决的单；返回关闭数量。"""
+        count = 0
+        for incident in self.store.load_incidents(status="resolved"):
+            self.close(incident["id"], operator=operator)
+            count += 1
+        return count
+
+    def add_note(self, incident_id: int, *, operator: str, note: str) -> Dict[str, Any]:
+        incident = self._get(incident_id)
+        note = _text(note)
+        if not note:
+            raise IncidentError("备注内容不能为空")
+        self.store.update_incident(
+            incident_id, timeline=self._event(incident, "note", operator, note[:1000])
+        )
+        self.store.add_audit(operator, "incident.note", "incident:{}".format(incident_id), {"note": note[:200]})
+        return self.get(incident_id)
+
+    # ------------------------------------------------------------------ #
+    # 查询 / 统计
+    # ------------------------------------------------------------------ #
+    def _get(self, incident_id: int) -> Dict[str, Any]:
+        incident = self.store.get_incident(incident_id)
+        if incident is None:
+            raise IncidentError("故障单不存在：#{}".format(incident_id), status=404)
+        return incident
+
+    def get(self, incident_id: int) -> Dict[str, Any]:
+        return self._decorate(self._get(incident_id))
+
+    def list(self, status: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        return [self._decorate(row) for row in self.store.load_incidents(status=status, limit=limit)]
+
+    def metrics(self, hours: float = 24.0) -> Dict[str, Any]:
+        """MTTA / MTTR / SLA 达成率等（统计窗口内建的单）。"""
+        now = self._clock()
+        since = now - max(float(hours), 0.0) * 3600.0
+        rows = [
+            row for row in self.store.load_incidents(status=None, limit=1000)
+            if float(row.get("opened_at") or 0) >= since
+        ]
+        open_rows = [r for r in rows if r.get("status") == "open"]
+        ack_rows = [r for r in rows if r.get("status") == "acknowledged"]
+        resolved_rows = [r for r in rows if r.get("resolved_at") is not None]
+        mtta = [
+            (float(r["acknowledged_at"]) - float(r["opened_at"])) / 60.0
+            for r in rows if r.get("acknowledged_at") is not None
+        ]
+        mttr = [
+            (float(r["resolved_at"]) - float(r["opened_at"])) / 60.0
+            for r in resolved_rows
+        ]
+        within = 0
+        for row in resolved_rows:
+            sla = int(row.get("sla_minutes") or 0)
+            if sla <= 0 or float(row["resolved_at"]) <= float(row["opened_at"]) + sla * 60:
+                within += 1
+        by_severity: Dict[str, int] = {}
+        for row in rows:
+            key = str(row.get("severity") or "warning")
+            by_severity[key] = by_severity.get(key, 0) + 1
+        return {
+            "window_hours": hours,
+            "total": len(rows),
+            "open": len(open_rows),
+            "acknowledged": len(ack_rows),
+            "unresolved": len(open_rows) + len(ack_rows),
+            "resolved": len(resolved_rows),
+            "sla_breached": sum(1 for r in rows if r.get("sla_breached_at") is not None),
+            "escalated": sum(1 for r in rows if int(r.get("escalation_level") or 0) > 0),
+            "mtta_minutes": _mean(mtta),
+            "mttr_minutes": _mean(mttr),
+            "acknowledged_count": len(mtta),
+            "resolved_count": len(mttr),
+            "sla_compliance": round(within / len(resolved_rows) * 100.0, 1) if resolved_rows else None,
+            "by_severity": by_severity,
+        }
+
+    # ------------------------------------------------------------------ #
+    # 内部
+    # ------------------------------------------------------------------ #
+    def _event(
+        self, incident: Dict[str, Any], event: str, operator: str, detail: str, *, at: Optional[float] = None
+    ) -> List[Dict[str, Any]]:
+        timeline = [dict(item) for item in (incident.get("timeline") or []) if isinstance(item, dict)]
+        timeline.append({
+            "at": self._clock() if at is None else at,
+            "event": event,
+            "operator": operator,
+            "detail": detail,
+        })
+        return timeline
+
+    def _decorate(self, incident: Dict[str, Any]) -> Dict[str, Any]:
+        now = self._clock()
+        row = dict(incident)
+        opened_at = float(row.get("opened_at") or now)
+        sla_minutes = int(row.get("sla_minutes") or self.settings.incident_sla_minutes)
+        deadline = opened_at + sla_minutes * 60 if sla_minutes > 0 else None
+        row["status_label"] = STATUS_LABELS.get(row.get("status"), row.get("status"))
+        row["severity_label"] = SEVERITY_LABELS.get(row.get("severity"), row.get("severity"))
+        row["age_minutes"] = round(
+            ((row.get("resolved_at") or now) - opened_at) / 60.0, 1
+        ) if opened_at else None
+        row["sla_deadline"] = deadline
+        if deadline is not None and row.get("status") in OPEN_STATES:
+            row["sla_remaining_minutes"] = round((deadline - now) / 60.0, 1)
+        row["breached"] = row.get("sla_breached_at") is not None
+        if row.get("acknowledged_at") is not None:
+            row["mtta_minutes"] = round((float(row["acknowledged_at"]) - opened_at) / 60.0, 1)
+        if row.get("resolved_at") is not None:
+            row["mttr_minutes"] = round((float(row["resolved_at"]) - opened_at) / 60.0, 1)
+        row["timeline"] = [
+            {**item, "label": EVENT_LABELS.get(item.get("event"), item.get("event"))}
+            for item in (row.get("timeline") or []) if isinstance(item, dict)
+        ]
+        row["escalation_label"] = (
+            "第 {} 级".format(row["escalation_level"]) if int(row.get("escalation_level") or 0) > 0 else None
+        )
+        return row
+
+    def _emit(
+        self, event: str, tone: str, title: str, incident: Dict[str, Any], lines: List[str]
+    ) -> None:
+        enqueue = getattr(self.notify, "enqueue_event", None)
+        if enqueue is None:
+            return
+        try:
+            enqueue({
+                "event": event,
+                "tone": tone,
+                "title": title,
+                "target": "故障单 #{} {}".format(incident.get("id"), incident.get("title") or ""),
+                "lines": lines,
+            })
+        except Exception:  # noqa: BLE001 - 通知失败不能影响故障单状态
+            logger.warning("故障单事件通知失败", exc_info=True)

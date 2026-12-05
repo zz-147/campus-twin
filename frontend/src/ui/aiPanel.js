@@ -22,7 +22,7 @@ const QUICK_QUESTIONS = [
   { label: '带宽是否拥塞', question: '当前带宽是否拥塞？有没有链路负载异常？' },
 ];
 
-/** W9 Agent action 类型 → 中文标签（危险操作由后端 danger 字段控制红色样式） */
+/** Agent action 类型 → 中文标签（危险操作由后端 danger 字段控制红色样式） */
 const ACTION_LABELS = {
   clear_cleared_alerts: '清空已恢复告警',
   delete_alert: '删除告警',
@@ -33,7 +33,20 @@ const ACTION_LABELS = {
   apply_scene_building: '新增楼栋',
   confirm_scene_device: '确认新设备',
   remove_scene_device: '移除设备',
+  save_topology_draft: '保存拓扑规划草案',
+  apply_network_settings: '下发网络级设置',
+  rollback_change: '回滚变更',
+  onboard_device: '设备纳管',
+  ack_incident: '认领故障单',
+  assign_incident: '分派故障单',
+  resolve_incident: '标记故障单已解决',
+  close_incident: '关闭故障单',
+  add_incident_note: '故障单备注',
+  create_incident: '新建故障单',
 };
+
+/** 会改到真实网络 / NC 的动作：卡片上单独标「影响网络」（与后端 NETWORK_ACTION_TYPES 一致） */
+const NETWORK_ACTIONS = new Set(['apply_network_settings', 'rollback_change', 'onboard_device']);
 
 function formatDuration(seconds) {
   if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)} 秒`;
@@ -811,17 +824,20 @@ export class AiPanel {
       .map((action) => {
         const id = escapeHtml(String(action.id ?? ''));
         const danger = Boolean(action.danger);
+        const network = NETWORK_ACTIONS.has(String(action.type || ''));
         // 新 Agent 直接给中文 label（如“场景新增设备”），旧接口按 type 映射兜底
         const typeLabel = action.label || ACTION_LABELS[action.type] || action.type || '操作';
         const params = action.params && Object.keys(action.params).length
           ? JSON.stringify(action.params)
           : '';
-        return `<div class="ai-action-card${danger ? ' danger' : ''}" data-action-id="${id}">
+        return `<div class="ai-action-card${danger ? ' danger' : ''}${network ? ' network' : ''}" data-action-id="${id}">
           <div class="ai-action-head">
             <span class="ai-action-type">${danger ? '需谨慎：' : ''}待确认操作：${escapeHtml(typeLabel)}</span>
+            ${network ? '<span class="ai-action-network" title="这类动作会改到 NC / 设备的真实配置">影响网络</span>' : ''}
             ${danger ? '<span class="ai-action-danger">危险操作</span>' : '<span class="ai-action-normal">需确认</span>'}
           </div>
           <div class="ai-action-confirm">${escapeHtml(action.confirm_text || '确认执行该操作？')}</div>
+          ${network ? '<div class="ai-action-hint">后端默认不允许 AI 助手发起网络变更：确认时会收到拒绝说明，请到「变更管理」页由人工执行同一份内容。</div>' : ''}
           ${params ? `<div class="ai-action-params" title="${escapeHtml(params)}">参数：${escapeHtml(params)}</div>` : ''}
           <div class="ai-action-buttons">
             <button type="button" class="btn small${danger ? ' danger' : ''}" data-action-role="confirm">确认执行</button>

@@ -170,11 +170,15 @@ export class PageViews {
                 ? '<button type="button" class="alert-clear-btn" data-page-action="silence" data-alert-id="' + esc(entry.id) + '">静默</button>'
                 : '<button type="button" class="alert-clear-btn" data-page-action="delete" data-alert-id="' + esc(entry.id) + '">删除</button>';
             const stale = entry.staleSource ? ' <span class="badge-cell">NC 记录滞后</span>' : '';
-            return `<li class="page-alert-item">
+            // 维护窗口内：告警照常入库，只是不通知、不自动建单（后端在告警上打标）
+            const maintenance = entry.maintenance
+              ? ` <span class="badge-cell warn">维护中${entry.maintenanceWindow ? `：${esc(entry.maintenanceWindow)}` : ''}</span>`
+              : '';
+            return `<li class="page-alert-item${entry.maintenance ? ' maintenance' : ''}">
               <span class="page-alert-sev ${esc(entry.severity)}">${esc(entry.severity)}</span>
               <span class="page-alert-main">
                 <strong>${esc(entry.title)}</strong>
-                <small>${esc(fmtTime(entry))} · ${esc(entry.alertType)}${stale}</small>
+                <small>${esc(fmtTime(entry))} · ${esc(entry.alertType)}${stale}${maintenance}</small>
               </span>
               ${actions}
             </li>`;
@@ -249,12 +253,36 @@ export class PageViews {
         ? new Date(report.generated_at * 1000).toLocaleString('zh-CN', { hour12: false })
         : '—';
       const flaps = (alerts.top_flaps || [])
-        .map((item) => `${esc(item.dedup_key)} ×${item.count}`)
+        .map((item) => `${esc(item.title || item.dedup_key)} ×${item.count}`)
         .join('、');
       const ai = report.ai_summary || {};
       const aiList = (items) => (Array.isArray(items) && items.length
         ? `<ul>${items.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>`
         : '');
+      // 逐项检查表 + 健康得分：后端按固定口径逐项判定（pass / warn / fail），不靠大模型下结论
+      const checks = Array.isArray(report.checks) ? report.checks : [];
+      const hasScore = typeof report.score === 'number';
+      const countOf = (status) => checks.filter((check) => check.status === status).length;
+      const scoreBlock = !hasScore ? '' : `
+        <div class="inspection-score">
+          <div class="inspection-score-ring grade-${esc(String(report.grade || ''))}"><strong>${esc(report.score)}</strong><span>${esc(report.grade || '')}</span></div>
+          <div class="inspection-score-meta">
+            <div>${countOf('pass')} 项通过 · ${countOf('warn')} 项注意 · ${countOf('fail')} 项异常</div>
+            <small>异常项扣全分、注意项扣半分，按权重折算成 0~100</small>
+          </div>
+        </div>`;
+      const checksTable = !checks.length ? '' : `
+        <div class="inspection-checks-head">逐项检查表</div>
+        <table class="data-table inspection-checks">
+          <thead><tr><th>检查项</th><th>类别</th><th>结果</th><th>说明</th></tr></thead>
+          <tbody>${checks.map((check) => `
+            <tr class="check-${esc(check.status)}">
+              <td>${esc(check.title)}</td>
+              <td>${esc(check.category)}</td>
+              <td><span class="badge-cell ${check.status === 'pass' ? 'ok' : check.status === 'fail' ? 'bad' : 'warn'}">${esc(check.status_label || check.status)}</span></td>
+              <td>${esc(check.detail)}</td>
+            </tr>`).join('')}</tbody>
+        </table>`;
       // AI 解读：后端生成报告时向 Agent 取的“结论 + 风险 + 建议”；没有这段就不渲染
       const aiBlock = ai.summary ? `
         <div class="inspection-ai">
@@ -267,6 +295,8 @@ export class PageViews {
         <div class="page-head" style="margin:0 0 8px">
           <span class="page-sub">生成于 ${esc(generated)} · ${report.trigger === 'manual' ? '手动触发' : '定时巡检'}</span>
         </div>
+        ${scoreBlock}
+        ${checksTable}
         <table class="data-table">
           <tbody>
             <tr><th>设备</th><td>${devices.reachable}/${devices.total} 台在线 · 链路 ${devices.links}</td></tr>

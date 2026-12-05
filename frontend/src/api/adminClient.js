@@ -229,6 +229,94 @@ export class AdminClient {
   clearTopologyDesign() {
     return this._request('/api/topology-design', { method: 'DELETE' });
   }
+
+  // ---- 真实运维：变更闭环（下发 → 回读验证 → 不一致自动回滚） ----
+  /** 当前能否下发变更、支持哪几类、不可用的原因 */
+  changeCapabilities() {
+    return this._request('/api/changes/capabilities', { timeoutMs: 15000 });
+  }
+
+  /** NC 当前保存的网络级设置（NTP / Syslog / NetFlow / DNS / AAA）+ 表单结构 */
+  networkSettings() {
+    return this._request('/api/changes/settings', { timeoutMs: 15000 });
+  }
+
+  /**
+   * 下发网络级设置（合并语义，只传要改的字段）。
+   * 成功返回变更记录（status=verified）；失败为 502，message 里带原因与回滚结果。
+   */
+  applyNetworkSettings(patch) {
+    return this._request('/api/changes/settings', {
+      method: 'POST',
+      body: { patch: patch || {} },
+      timeoutMs: 30000,
+    });
+  }
+
+  /** 回滚一条变更：恢复为变更前的值并回读验证（后进先出） */
+  rollbackChange(changeId) {
+    return this._request(`/api/changes/${encodeURIComponent(changeId)}/rollback`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 30000,
+    });
+  }
+
+  /** 把设备加入 NC 纳管（后端会等 NC 完成发现，最长约 20 秒） */
+  onboardDevice(ipAddress) {
+    return this._request('/api/changes/onboard', {
+      method: 'POST',
+      body: { ip_address: ipAddress },
+      timeoutMs: 40000,
+    });
+  }
+
+  fetchChanges(limit = 50) {
+    return this._request(`/api/changes?limit=${encodeURIComponent(limit)}`);
+  }
+
+  // ---- 真实运维：故障单 ----
+  /** status 不传 = 全部；未处理传 'open,acknowledged' */
+  fetchIncidents(status = '', limit = 100) {
+    const query = status ? `?status=${encodeURIComponent(status)}&limit=${limit}` : `?limit=${limit}`;
+    return this._request(`/api/incidents${query}`);
+  }
+
+  /** ack / assign / resolve / close / notes（body 见后端 schemas） */
+  incidentAction(incidentId, action, body = {}) {
+    return this._request(`/api/incidents/${encodeURIComponent(incidentId)}/${action}`, {
+      method: 'POST',
+      body,
+    });
+  }
+
+  createIncident(payload) {
+    return this._request('/api/incidents', { method: 'POST', body: payload });
+  }
+
+  closeResolvedIncidents() {
+    return this._request('/api/incidents/close-resolved', { method: 'POST', body: {} });
+  }
+
+  // ---- 真实运维：维护窗口（期间告警不通知、不自动建单） ----
+  maintenanceWindows() {
+    return this._request('/api/maintenance-windows');
+  }
+
+  saveMaintenanceWindow(payload, windowId = null) {
+    return windowId
+      ? this._request(`/api/maintenance-windows/${encodeURIComponent(windowId)}`, {
+          method: 'PUT',
+          body: payload,
+        })
+      : this._request('/api/maintenance-windows', { method: 'POST', body: payload });
+  }
+
+  deleteMaintenanceWindow(windowId) {
+    return this._request(`/api/maintenance-windows/${encodeURIComponent(windowId)}`, {
+      method: 'DELETE',
+    });
+  }
 }
 
 export { API_BASE };

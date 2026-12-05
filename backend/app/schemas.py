@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -89,3 +89,72 @@ class AlertClearRequest(BaseModel):
     before: Optional[float] = Field(
         default=None, description="可选 epoch：仅删除 observed_at < before 的告警"
     )
+
+
+# --------------------------------------------------------------------------- #
+# 真实运维：变更闭环 / 故障单 / 维护窗口
+# --------------------------------------------------------------------------- #
+class NetworkSettingsChangeRequest(BaseModel):
+    """POST /api/changes/settings 请求体：要下发的网络级设置。
+
+    合并语义，只写要改的字段，例如 ``{"patch": {"ntp": {"serverIp": "203.0.113.123"}}}``；
+    空字符串表示清空该字段。
+    """
+
+    patch: Dict[str, Any] = Field(description="设置组 → 字段 → 值")
+
+
+class OnboardDeviceRequest(BaseModel):
+    """POST /api/changes/onboard 请求体。"""
+
+    ip_address: str = Field(min_length=1, max_length=64, description="设备管理 IP（IPv4）")
+    credential_id: Optional[str] = Field(
+        default=None, max_length=64, description="NC 的 CLI 凭据 id；不传则用 NC 里第一条"
+    )
+
+
+class IncidentCreateRequest(BaseModel):
+    """POST /api/incidents 请求体（人工建单，如电话报障）。"""
+
+    title: str = Field(min_length=1, max_length=200)
+    severity: Literal["critical", "warning", "info"] = "warning"
+    device_id: Optional[str] = Field(default=None, max_length=120)
+    detail: str = Field(default="", max_length=500)
+    assignee: Optional[str] = Field(default=None, max_length=64)
+
+
+class IncidentAckRequest(BaseModel):
+    """POST /api/incidents/{id}/ack 请求体。"""
+
+    assignee: Optional[str] = Field(
+        default=None, max_length=64, description="责任人；不传则记为操作者本人"
+    )
+    note: str = Field(default="", max_length=500)
+
+
+class IncidentAssignRequest(BaseModel):
+    """POST /api/incidents/{id}/assign 请求体。"""
+
+    assignee: str = Field(min_length=1, max_length=64)
+
+
+class IncidentNoteRequest(BaseModel):
+    """POST /api/incidents/{id}/notes、/resolve、/close 请求体。"""
+
+    note: str = Field(default="", max_length=1000)
+
+
+class MaintenanceWindowRequest(BaseModel):
+    """POST/PUT /api/maintenance-windows 请求体。
+
+    ``scope`` 为 ``"all"`` 或 ``{"device_ids": [...], "host_ids": [...], "link_ids": [...]}``；
+    时间接受 epoch 秒或 ISO 8601 字符串。
+    """
+
+    name: str = Field(min_length=1, max_length=80)
+    scope: Union[str, Dict[str, Any]] = Field(default="all")
+    starts_at: Union[float, str]
+    ends_at: Union[float, str]
+    repeat_mode: Literal["none", "daily", "weekly"] = "none"
+    enabled: bool = True
+    note: str = Field(default="", max_length=500)

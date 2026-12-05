@@ -8,11 +8,12 @@ from typing import Any, Dict, List
 
 import pytest
 
-from app.agent.backend import FixtureBackendClient
+from app.agent.backend import BackendError, FixtureBackendClient
 from app.agent.eval.fixture_data import (
     BASE_SNAPSHOT_PATH,
     FAULT_TYPES,
     W9_CATEGORIES,
+    OPS_CATEGORIES,
     W10_CATEGORIES,
     build_scenario_snapshot,
     load_base_snapshot,
@@ -49,29 +50,31 @@ ALL_CATEGORIES = {
     "alert_groups",
     "notify",
     "knowledge",
+    "ops_change",
+    "ops_incident",
 }
 
 
 # --------------------------------------------------------------------------- #
 # 场景集结构
 # --------------------------------------------------------------------------- #
-def test_scenarios_file_has_38_valid_items(scenario_doc: Dict[str, Any]) -> None:
+def test_scenarios_file_has_42_valid_items(scenario_doc: Dict[str, Any]) -> None:
     scenarios = scenario_doc["scenarios"]
-    assert len(scenarios) == 38
+    assert len(scenarios) == 42
     ids = [scenario["id"] for scenario in scenarios]
-    assert len(set(ids)) == 38
+    assert len(set(ids)) == 42
     for scenario in scenarios:
         assert DIAGNOSIS_REQUIRED_FIELDS <= set(scenario), scenario.get("id")
         assert scenario["question"].strip()
         assert isinstance(scenario["expected_evidence_keywords"], list)
         assert isinstance(scenario["expected_root_cause_keywords"], list)
-        if scenario["category"] in W9_CATEGORIES + W10_CATEGORIES:
+        if scenario["category"] in W9_CATEGORIES + W10_CATEGORIES + OPS_CATEGORIES:
             assert W9_REQUIRED_FIELDS <= set(scenario), scenario["id"]
             assert isinstance(scenario["expected_actions"], list)
         fault = scenario.get("fault") or {}
         if fault:
             assert fault["type"] in FAULT_TYPES, scenario["id"]
-    assert scenario_doc["meta"]["total"] == 38
+    assert scenario_doc["meta"]["total"] == 42
 
 
 def test_scenario_categories_cover_required_faults(scenario_doc: Dict[str, Any]) -> None:
@@ -85,6 +88,13 @@ def test_scenario_categories_cover_required_faults(scenario_doc: Dict[str, Any])
     assert w9_count == 10
     assert w10_count == 5
     assert knowledge_count == 3
+    ops_count = sum(1 for item in scenario_doc["scenarios"] if item["category"] in OPS_CATEGORIES)
+    assert ops_count == 4
+    # 改到真实网络的场景必须要求 danger；只读的故障单查询不得产生 action
+    by_id = {item["id"]: item for item in scenario_doc["scenarios"]}
+    assert by_id["s39"]["expected_danger"] is True and by_id["s40"]["expected_danger"] is True
+    assert by_id["s41"]["expected_danger"] is False
+    assert by_id["s42"]["expected_actions"] == []
 
 
 def test_scenario_fault_references_exist_in_base(
@@ -238,6 +248,27 @@ def test_w10_state_injection(
             assert scenario["expected_actions"] == [], scenario["id"]
 
 
+def test_ops_state_injection(base_snapshot: Dict[str, Any], scenario_map: Dict[str, Dict[str, Any]]) -> None:
+    # s41：故障单时刻按"N 分钟前"注入，已用时用快照自带的"现在"锚点计算（可重复）
+    s41 = build_scenario_snapshot(base_snapshot, scenario_map["s41"])
+    listing = FixtureBackendClient(s41).get("/api/incidents", params={"status": "open,acknowledged"})
+    assert [item["id"] for item in listing["incidents"]] == [2, 1]  # 新的在前
+    assert [item["age_minutes"] for item in listing["incidents"]] == [15.0, 60.0]
+    # s42：MTTA / MTTR 由注入的时刻算出（10 分钟响应、50 分钟恢复）
+    s42 = FixtureBackendClient(build_scenario_snapshot(base_snapshot, scenario_map["s42"]))
+    metrics = s42.get("/api/incidents/metrics")
+    assert metrics["mtta_minutes"] == 10.0 and metrics["mttr_minutes"] == 50.0
+    assert metrics["unresolved"] == 1 and metrics["sla_compliance"] == 100.0
+    # s39：NC 可写，但 AI 发起的网络变更默认被拒（对齐后端 AGENT_NETWORK_CHANGES=false）
+    s39 = FixtureBackendClient(build_scenario_snapshot(base_snapshot, scenario_map["s39"]))
+    caps = s39.get("/api/changes/capabilities")
+    assert caps["available"] is True and caps["agent_allowed"] is False
+    assert s39.get("/api/changes/settings")["settings"]["ntp"]["serverIp"] == "198.51.100.1"
+    with pytest.raises(BackendError) as excinfo:
+        s39.post("/api/changes/settings", {"patch": {"ntp": {"serverIp": "203.0.113.123"}}})
+    assert "HTTP 403" in str(excinfo.value)
+
+
 # --------------------------------------------------------------------------- #
 # 打分口径
 # --------------------------------------------------------------------------- #
@@ -329,23 +360,23 @@ def eval_report(tmp_path_factory: pytest.TempPathFactory) -> Dict[str, Any]:
 
 def test_run_evaluation_metrics(eval_report: Dict[str, Any]) -> None:
     assert eval_report["engine"] == "langgraph"
-    assert eval_report["scenarios_total"] == 38
+    assert eval_report["scenarios_total"] == 42
     assert eval_report["provider"] == "mock"
     metrics = eval_report["metrics"]
-    assert metrics["root_cause_hits"] == 38
+    assert metrics["root_cause_hits"] == 42
     assert metrics["root_cause_accuracy"] == 1.0
-    assert metrics["device_hits"] == 38
+    assert metrics["device_hits"] == 42
     assert metrics["device_accuracy"] == 1.0
     assert metrics["evidence_hit_rate"] == 1.0
     assert metrics["provider_errors"] == 0
     assert metrics["tool_error_rate"] == 0.0
     action_metrics = eval_report["action_metrics"]
-    assert action_metrics["scenarios_scored"] == 15
-    assert action_metrics["action_hits"] == 15
+    assert action_metrics["scenarios_scored"] == 19
+    assert action_metrics["action_hits"] == 19
     assert action_metrics["action_accuracy"] == 1.0
     assert action_metrics["danger_gate_rate"] == 1.0
     assert action_metrics["auto_execution_violations"] == 0
-    assert len(eval_report["results"]) == 38
+    assert len(eval_report["results"]) == 42
     for result in eval_report["results"]:
         assert result["error"] is None, result["id"]
         assert result["root_cause_hit"] is True, result["id"]
@@ -408,10 +439,10 @@ def test_run_evaluation_engine_switch(tmp_path: Path) -> None:
         assert metrics["device_accuracy"] == 1.0
         assert metrics["evidence_hit_rate"] == 1.0
         action_metrics = report["action_metrics"]
-        assert action_metrics["scenarios_scored"] == 15
-        assert action_metrics["action_hits"] == 15
+        assert action_metrics["scenarios_scored"] == 19
+        assert action_metrics["action_hits"] == 19
         assert action_metrics["auto_execution_violations"] == 0
-        assert len(report["results"]) == 38
+        assert len(report["results"]) == 42
         for result in report["results"]:
             assert result["error"] is None, result["id"]
             assert result["root_cause_hit"] is True, result["id"]

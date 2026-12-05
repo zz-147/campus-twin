@@ -58,6 +58,33 @@ def _env_json_list(name: str, default: List[Dict[str, Any]]) -> List[Dict[str, A
     return [item for item in value if isinstance(item, dict)]
 
 
+def _env_list(name: str, default: Tuple[str, ...]) -> Tuple[str, ...]:
+    """逗号分隔的字符串列表（如 INCIDENT_SEVERITIES=critical,warning）。
+
+    环境变量存在但为空（``NAME=``）表示显式清空，返回空元组；未设置则用默认值。
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return tuple(default)
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+def _env_int_list(name: str, default: Tuple[int, ...]) -> Tuple[int, ...]:
+    """逗号分隔的正整数列表（如 ESCALATION_MINUTES=30,60）；非法项忽略。"""
+    raw = os.environ.get(name)
+    if raw is None:
+        return tuple(default)
+    values: List[int] = []
+    for part in raw.split(","):
+        try:
+            value = int(part.strip())
+        except ValueError:
+            continue
+        if value > 0:
+            values.append(value)
+    return tuple(values)
+
+
 def _validated_choice(name: str, default: str, choices: Tuple[str, ...]) -> str:
     value = os.environ.get(name, "").strip().lower()
     return value if value in choices else default
@@ -171,6 +198,19 @@ class Settings:
     # 单次 REST 查询返回的告警/指标条数上限
     max_alerts: int = 200
 
+    # ---- 真实运维：变更闭环 / 故障单 / 告警治理 ----
+    # 是否允许后端向 NC 下发变更（总开关；false = 所有变更接口返回 403，平台只读）。
+    nc_write_enabled: bool = True
+    # AI 运维助手发起的网络变更：默认关闭——AI 只能提议，由人在页面执行；
+    # 置 true 后 Agent 的变更动作才会被后端接受（仍需用户在确认卡片上确认）。
+    agent_network_changes: bool = False
+    # 哪些级别的告警自动创建故障单（逗号分隔；留空 = 不自动创建）。
+    incident_severities: Tuple[str, ...] = ("critical",)
+    # 故障单 SLA（分钟）：超时未解决视为违约，计入统计与巡检。
+    incident_sla_minutes: int = 60
+    # 超时升级阈值（分钟，逗号分隔）：未认领的故障单每到一级推送一次升级通知；留空 = 关闭。
+    escalation_minutes: Tuple[int, ...] = (30, 60, 120)
+
     @classmethod
     def from_env(cls) -> "Settings":
         """从环境变量构造配置；未设置的项使用本机开发默认值。"""
@@ -263,6 +303,17 @@ class Settings:
             ) or cls.cors_origins,
             api_token=_env_str("API_TOKEN", cls.api_token),
             max_alerts=int(_env_float("MAX_ALERTS", float(cls.max_alerts))),
+            nc_write_enabled=_env_bool("NC_WRITE_ENABLED", cls.nc_write_enabled),
+            agent_network_changes=_env_bool(
+                "AGENT_NETWORK_CHANGES", cls.agent_network_changes
+            ),
+            incident_severities=_env_list("INCIDENT_SEVERITIES", cls.incident_severities),
+            incident_sla_minutes=int(
+                _env_float("INCIDENT_SLA_MINUTES", float(cls.incident_sla_minutes))
+            ),
+            escalation_minutes=_env_int_list(
+                "ESCALATION_MINUTES", cls.escalation_minutes
+            ),
         )
 
     def ensure_dirs(self) -> None:

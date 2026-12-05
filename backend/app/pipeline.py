@@ -46,6 +46,8 @@ from app.detection.rules import (
     DetectionOutcome,
     PendingCandidate,
 )
+from app.incidents import IncidentService
+from app.maintenance import MaintenanceService
 from app.models import (
     Device,
     HealthIssue,
@@ -122,6 +124,8 @@ class CollectorPipeline:
         broadcast: Optional[BroadcastFn] = None,
         scene: Optional[SceneService] = None,
         notify: Optional[NotifyService] = None,
+        maintenance: Optional["MaintenanceService"] = None,
+        incidents: Optional["IncidentService"] = None,
     ) -> None:
         self.settings = settings
         self.store = store
@@ -130,6 +134,9 @@ class CollectorPipeline:
         self.scene = scene if scene is not None else SceneService(store)
         # W10：Webhook 通知服务（非阻塞队列；由 lifespan 启动/停止）
         self.notify = notify
+        # 真实运维：维护窗口（抑制通知）与故障单（自动建单 / 恢复 / 超时升级）
+        self.maintenance = maintenance
+        self.incidents = incidents
         self.metrics_driver = metrics_driver
         self._broadcast_fn = broadcast
         # W3 检测引擎（规则实现见 app/detection/rules.py；可替换为其它引擎）
@@ -159,6 +166,8 @@ class CollectorPipeline:
         self._last_cleared_summary: Optional[Dict[str, Any]] = None
         # 告警集版本号：有新告警或恢复时 +1，随快照下发；前端据此跳过无谓重绘
         self.alerts_version: int = 0
+        # 维护窗口对“当前活跃告警”的命中情况（dedup_key: 窗口名），变了就说明告警列表的展示要更新
+        self._maintenance_signature: List[str] = []
         self._baseline_logged: bool = False
         # 连续失败轮数 / 失败日志节流（避免 NC 长时间离线时每 5 秒刷一条 warning）
         self._consecutive_failures: int = 0
@@ -345,6 +354,13 @@ class CollectorPipeline:
         except Exception:  # noqa: BLE001 - 持久化失败不应打断实时链路
             logger.exception("持久化失败（实时数据仍可用）")
 
+        # 真实运维：维护窗口判定 + 故障单对账。失败只记日志，不能影响实时链路。
+        suppressed_windows: Dict[str, str] = {}
+        try:
+            suppressed_windows = self._ops_reconcile(outcome, resolved_cleared)
+        except Exception:  # noqa: BLE001 - 运维对账失败不影响采集与广播
+            logger.exception("运维对账失败（维护窗口 / 故障单）")
+
         if baseline and not self._baseline_logged:
             self._baseline_logged = True
             logger.info(
@@ -358,9 +374,12 @@ class CollectorPipeline:
             )
             if not baseline:
                 for alert in outcome.alerts:
-                    await self._safe_broadcast(
-                        {"type": "alert", "data": alert.model_dump(mode="json")}
-                    )
+                    data = alert.model_dump(mode="json")
+                    if alert.dedup_key in suppressed_windows:
+                        # 维护中：告警照常入库与展示，只打上标注，前端据此置灰
+                        data["maintenance"] = True
+                        data["maintenance_window"] = suppressed_windows[alert.dedup_key]
+                    await self._safe_broadcast({"type": "alert", "data": data})
             # 恢复事件统一聚合成一条摘要（W3-C：11 条集中清除不再刷屏）
             cleared_summary = outcome.cleared_summary()
             self._last_cleared_summary = cleared_summary
@@ -387,6 +406,13 @@ class CollectorPipeline:
                             "告警 %s 在静默后 %d 秒内同源复发，跳过通知",
                             alert.dedup_key,
                             SILENCE_ECHO_WINDOW_S,
+                        )
+                        continue
+                    if alert.dedup_key in suppressed_windows:
+                        logger.info(
+                            "告警 %s 处于维护窗口「%s」内，跳过通知",
+                            alert.dedup_key,
+                            suppressed_windows[alert.dedup_key],
                         )
                         continue
                     self.notify.enqueue(alert)
@@ -432,6 +458,40 @@ class CollectorPipeline:
         except Exception:  # noqa: BLE001 - 检测失败不能影响采集主链路
             logger.exception("检测引擎异常，本轮跳过告警（采集快照仍更新）")
             return DetectionOutcome(baseline=baseline)
+
+    def _ops_reconcile(
+        self, outcome: DetectionOutcome, resolved_cleared: List[Dict[str, Any]]
+    ) -> Dict[str, str]:
+        """维护窗口判定 + 故障单对账。
+
+        返回本轮新告警里被维护窗口抑制的 ``{dedup_key: 窗口名}``：这些告警不发通知，
+        广播时带维护标注。故障单对账用库里的全部 active 告警（不只是本轮新增），
+        这样服务重启后存量故障也会被补建成单。
+        """
+        suppressed: Dict[str, str] = {}
+        active_alerts = self.store.load_active_alerts()
+        if self.maintenance is not None:
+            for alert in outcome.active_alerts:
+                window = self.maintenance.is_suppressed(alert)
+                if window is not None and alert.dedup_key:
+                    suppressed[alert.dedup_key] = str(window.get("name") or "")
+            # 展示层的“维护中”标注取决于窗口的当前时刻：窗口到点开始 / 结束、被新建或删除
+            # 都没有告警事件，这里对比命中情况，变了就给告警展示版本号 +1（前端据此重拉列表）
+            marked = self.maintenance.suppressed_keys(active_alerts)
+            signature = sorted(f"{key}:{name}" for key, name in marked.items())
+            if signature != self._maintenance_signature:
+                self._maintenance_signature = signature
+                self.alerts_version += 1
+        if self.incidents is not None:
+            stats = self.incidents.reconcile(active_alerts, resolved_cleared)
+            escalated = self.incidents.check_escalations()
+            if stats.get("created") or stats.get("resolved") or any(escalated.values()):
+                logger.info(
+                    "故障单对账：新建 %d，自动解决 %d，升级 %d，SLA 违约 %d",
+                    stats.get("created", 0), stats.get("resolved", 0),
+                    escalated.get("escalated", 0), escalated.get("sla_breached", 0),
+                )
+        return suppressed
 
     def _recently_silenced(self, dedup_key: str) -> bool:
         """同源告警是否在静默生效窗口内被静默过（查询失败按未静默处理，不阻塞通知）。"""

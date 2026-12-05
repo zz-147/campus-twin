@@ -43,6 +43,7 @@ from app.agent.actions import (
     ACTION_LABELS,
     ACTION_TTL_S,
     ACTION_TYPES,
+    NETWORK_ACTION_TYPES,
     ActionError,
     ActionExecutor,
     ActionStore,
@@ -97,6 +98,9 @@ ROLE_WHITELISTS: Dict[str, List[str]] = {
     "recon": ["get_devices", "get_topology", "get_hosts", "get_scene", "get_new_devices"],
     "steward": ["get_alerts", "get_audit"],
     "topology_plan": ["get_scene", "get_topology", "get_devices", "search_knowledge"],
+    "ops": [
+        "get_change_capabilities", "get_network_settings", "get_changes", "get_incidents",
+    ],
 }
 
 
@@ -337,7 +341,7 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
             "pending_actions": actions.count("pending"),
             "action_ttl_s": config.action_ttl_s,
             "max_steps": config.max_steps,
-            "roles": ["main", "onboarding", "scene", "recon", "steward"],
+            "roles": ["main", "onboarding", "scene", "recon", "steward", "topology_plan", "ops"],
         }
 
     @app.get("/api/providers", tags=["meta"])
@@ -384,7 +388,15 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
                     "note": "自然语言 -> 校园网拓扑设计草案（LLM 定制 + 启发式兜底）；"
                             "产出 save_topology_draft 确认卡片，确认后存入拓扑规划画布",
                 },
+                {
+                    "name": "ops",
+                    "label": "运维变更 Agent",
+                    "tools": ROLE_WHITELISTS["ops"],
+                    "note": "网络级设置下发 / 变更回滚 / 设备纳管 / 故障单处置：只读现值并生成"
+                            "确认卡片；会改到真实网络的动作标记 danger，后端默认拒绝 AI 发起",
+                },
             ],
+            "network_action_types": sorted(NETWORK_ACTION_TYPES),
             "inference_rules": [
                 "1. 拓扑邻居楼栋",
                 "2. hostname 关键词（JX/SX/SS/CORE）",

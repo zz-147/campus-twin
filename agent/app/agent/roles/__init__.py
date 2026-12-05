@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""W9 多 Agent 角色包：onboarding / scene / recon / steward + orchestrator。"""
+"""W9 多 Agent 角色包：onboarding / scene / recon / steward / topology_plan / ops + orchestrator。"""
 
 from app.agent.roles.base import ActionDraft, BaseRole, RoleContext, RoleResult  # noqa: F401
 from app.agent.roles.onboarding import OnboardingRole  # noqa: F401
+from app.agent.roles.ops import OpsRole  # noqa: F401
 from app.agent.roles.orchestrator import (  # noqa: F401
     ChatOutcome,
     ConversationNotFoundError,

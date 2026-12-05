@@ -126,8 +126,8 @@ EVAL_QUERIES: List[Dict[str, Any]] = [
      "gold_ids": ["K-MCP-PROTOCOL-S02"], "gold_keywords": ["function calling", "MCP"]},
     {"id": "q42", "category": "MCP", "query": "MCP tools 里怎么查告警和路径",
      "gold_ids": ["K-MCP-TOOLS-SERVER-S01"], "gold_keywords": ["get_alerts", "trace_path"]},
-    # 评测/工程（6）
-    {"id": "q43", "category": "评测", "query": "38 场景评测有哪些指标",
+    # 评测/工程（8）
+    {"id": "q43", "category": "评测", "query": "42 场景评测有哪些指标",
      "gold_ids": ["K-CONSTRAINT-EVAL-S01"], "gold_keywords": ["根因", "动作正确率"]},
     {"id": "q44", "category": "评测", "query": "RAG 评测 recall@5 MRR faithfulness",
      "gold_ids": ["K-EVAL-RAG-S01"], "gold_keywords": ["recall@5", "faithfulness"]},
@@ -139,6 +139,11 @@ EVAL_QUERIES: List[Dict[str, Any]] = [
      "gold_ids": ["K-CONSTRAINT-EVAL-S02"], "gold_keywords": ["自动执行违规", "pending"]},
     {"id": "q48", "category": "评测", "query": "告警抑制会不会删除告警",
      "gold_ids": ["K-CONSTRAINT-ALERT-GROUPS-S02"], "gold_keywords": ["展示层", "不删除"]},
+    # 真实运维边界（2）
+    {"id": "q49", "category": "真实运维", "query": "AI 助手发起的网络变更会被拒绝吗",
+     "gold_ids": ["K-CONSTRAINT-REAL-OPS-S06"], "gold_keywords": ["确认卡片", "拒绝"]},
+    {"id": "q50", "category": "真实运维", "query": "变更下发之后怎么验证，不一致怎么办",
+     "gold_ids": ["K-CONSTRAINT-REAL-OPS-S01"], "gold_keywords": ["回读验证", "自动回滚"]},
 ]
 
 

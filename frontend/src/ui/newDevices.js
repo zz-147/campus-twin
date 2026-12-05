@@ -64,6 +64,7 @@ export class NewDevicesBanner {
         const matched = buildings.find(
           (building) =>
             building.id === device.buildingId ||
+            building.id === device.inferredBuildingId ||
             building.name === device.buildingId ||
             building.name === device.inferredBuilding,
         );

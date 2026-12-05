@@ -209,7 +209,12 @@ def _template_inspection(report: Dict[str, Any]) -> Dict[str, Any]:
     hosts_total, hosts_failed = _num(hosts.get("total")), _num(hosts.get("failed"))
     hosts_ok = _num(hosts.get("ok"))
     active, last24h = _num(alerts.get("active")), _num(alerts.get("last24h"))
-    flaps = [item for item in (alerts.get("top_flaps") or []) if isinstance(item, dict)]
+    # 只有反复出现（≥2 次）的才算抖动；后端 top_flaps 已经过滤，这里再兜一层
+    flaps = [
+        item
+        for item in (alerts.get("top_flaps") or [])
+        if isinstance(item, dict) and _num(item.get("count")) >= 2
+    ]
     stale = bool(collection.get("stale"))
 
     risks: List[str] = []
@@ -229,7 +234,10 @@ def _template_inspection(report: Dict[str, Any]) -> Dict[str, Any]:
     if flaps:
         risks.append(
             "有反复出现的抖动告警："
-            + "、".join(str(item.get("dedup_key")) for item in flaps[:3])
+            + "、".join(
+                "{}（{} 次）".format(item.get("title") or item.get("dedup_key"), _num(item.get("count")))
+                for item in flaps[:3]
+            )
         )
         actions.append("抖动多来自采集侧的瞬时超时：先确认链路与设备负载，再决定是否调整检测阈值")
 

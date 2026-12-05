@@ -13,7 +13,7 @@
 
       <!-- DOM 覆盖层：状态栏 / 面板 / 提示。这一层默认不拦截鼠标事件，只有可交互元素才拦截 -->
       <div id="ui-layer">
-        <!-- 左侧导航：视图切换（数据大屏 / 拓扑管理 / 设备管理 / 告警中心 / 巡检报告 / AI 运维） -->
+        <!-- 左侧导航：视图切换（数据大屏 / 拓扑管理 / 设备管理 / 告警中心 / 故障单 / 变更管理 / 巡检报告 / AI 运维） -->
         <nav class="side-nav" id="side-nav" aria-label="主导航">
           <div class="nav-group">监控</div>
           <button type="button" class="nav-btn active" data-view="dashboard" id="nav-dashboard">
@@ -32,6 +32,14 @@
           <button type="button" class="nav-btn" data-view="alerts" id="nav-alerts">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5.5 1.8 6.6 1.8 6.6H4.2S6 14.5 6 9"/><path d="M10.2 20a2.2 2.2 0 0 0 3.6 0"/></svg>
             <span>告警中心</span>
+          </button>
+          <button type="button" class="nav-btn" data-view="incidents" id="nav-incidents">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1.5 1.5 0 0 1 1.5 1.5V19a1 1 0 0 1-1.6.8L12 16.6 7.1 19.8a1 1 0 0 1-1.6-.8V5.5A1.5 1.5 0 0 1 7 4z"/><path d="M9.2 9.2l2 2 3.6-3.6"/></svg>
+            <span>故障单</span>
+          </button>
+          <button type="button" class="nav-btn" data-view="changes" id="nav-changes">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h9M4 16h9"/><circle cx="17" cy="8" r="2"/><circle cx="17" cy="16" r="2"/></svg>
+            <span>变更管理</span>
           </button>
           <button type="button" class="nav-btn" data-view="inspection" id="nav-inspection">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4.5" width="14" height="16" rx="2"/><path d="M9 4.5V3h6v1.5"/><path d="M9 13.5l2.2 2.2L15.5 11"/></svg>
@@ -439,6 +447,28 @@
               <button type="button" class="page-filter" data-alert-state="all">全部</button>
             </div>
             <ul class="page-alert-list" id="alerts-page-list"><li class="table-empty">暂无告警</li></ul>
+          </div>
+        </section>
+
+        <!-- 真实运维：故障单（自动建单 / 认领 / 解决 / SLA）+ 维护窗口 -->
+        <section class="page-view" id="view-incidents" data-page="incidents">
+          <div class="page-head">
+            <h2>故障单</h2>
+            <span class="page-sub" id="incidents-sub">—</span>
+          </div>
+          <div class="page-body" id="incidents-body">
+            <div class="table-empty">正在加载故障单…</div>
+          </div>
+        </section>
+
+        <!-- 真实运维：变更闭环（网络级设置下发 → 回读验证 → 自动回滚 / 设备纳管 / 变更历史） -->
+        <section class="page-view" id="view-changes" data-page="changes">
+          <div class="page-head">
+            <h2>变更管理</h2>
+            <span class="page-sub" id="changes-sub">—</span>
+          </div>
+          <div class="page-body" id="changes-body">
+            <div class="table-empty">正在加载变更能力…</div>
           </div>
         </section>
 

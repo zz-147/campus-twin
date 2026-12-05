@@ -34,6 +34,10 @@ EXPECTED_TOOLS = {
     "mcp_search_files",
     "mcp_memory_search",
     "mcp_memory_add",
+    "get_change_capabilities",
+    "get_network_settings",
+    "get_changes",
+    "get_incidents",
 }
 
 
@@ -46,7 +50,7 @@ def _has_chinese(text: str) -> bool:
 # --------------------------------------------------------------------------- #
 def test_tool_schemas_count_and_shape(toolkit: OpsToolkit) -> None:
     schemas = toolkit.schemas()
-    assert len(schemas) == 23
+    assert len(schemas) == 27
     names = {schema["function"]["name"] for schema in schemas}
     assert names == EXPECTED_TOOLS
     assert set(toolkit.tool_names()) == EXPECTED_TOOLS
