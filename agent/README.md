@@ -33,12 +33,17 @@
   只读接入 `mcp_list_tools` / `mcp_list_dir` / `mcp_read_file` / `mcp_search_files` /
   `mcp_memory_search` / `mcp_memory_add`；filesystem 只允许 configs/docs（只读白名单），
   bridge 不可用时工具 `ok=false` 中文降级；trace 记录 `mcp_calls`。
+- **运维工作台扩展（2026-12）**：新增**运维变更 Agent**（ops，规则提取参数、不依赖大模型）与 4 个
+  运维只读工具（变更能力 / 网络级设置现值 / 变更历史 / 故障单）；下发网络级设置、变更回滚、设备纳管、
+  故障单处置都只生成确认卡片（改网络的动作始终 `danger=true`），后端默认拒绝 AI 发起的网络变更。
+  现为 **1 主 Agent + 6 专职子 Agent**（接入引导 / 场景构建 / 接入侦察 / 数据治理 / 拓扑规划 / 运维变更），
+  工具 27 个（23 只读 + 4 运维），action 19 种，离线评测 42 场景。
 
 核心特性：
 
 - **provider 可切换**：DeepSeek（默认）/ OpenAI / Ollama / 任意 OpenAI 兼容端点 / 离线 mock，
   四个环境变量即可切换，不改代码；
-- **真实数据工具调用**：23 个只读工具——17 个走 `http://127.0.0.1:8000` 后端 REST API
+- **真实数据工具调用**：27 个工具（23 个只读 + 4 个运维查询）——21 个走 `http://127.0.0.1:8000` 后端 REST API
   （不直接访问 PT/NC），6 个经 MCP Bridge 接入外部 filesystem/memory；同时用
   `langchain_core.tools` 包装成同名同参数的 LangChain Tool，供诊断节点 `bind_tools` 使用；
 - **MCP 外部工具（W13）**：Agent → HTTP MCP Bridge → mcp Client → stdio → Node MCP servers；
@@ -50,14 +55,16 @@
   无命中不编造；不联网、不读用户目录、不依赖 torch/faiss；
 - **双编排引擎**：`AGENT_ENGINE=langgraph`（默认，StateGraph + checkpointer + interrupt）/
   `classic`（W10 原 Orchestrator，可回退）；同一套工具/角色/action/会话/评测；
-- **多 Agent 编排 + 工具白名单隔离**：主 Agent 只做路由与汇总，子 Agent 各自只读、各带工具白名单；
+- **多 Agent 编排 + 工具白名单隔离**：主 Agent 只做路由与汇总，子 Agent 各带工具白名单、默认只读
+  （运维变更 Agent 只读现值，生成变更 / 故障单类确认卡片）；
   LangGraph 用条件边把多个子任务 **Send 并行 fan-out**，再汇总（trace 保留 plan/steps 结构）；
-- **危险操作必须确认（interrupt）**：清空告警 / 删除告警 / 删会话 / 新增或移除场景设备都只生成
+- **危险操作必须确认（interrupt）**：清空告警 / 删除告警 / 删会话 / 新增或移除场景设备 /
+  下发网络级设置 / 变更回滚 / 设备纳管都只生成
   pending action；LangGraph 在 `wait_confirm` 节点 `interrupt()` 暂停，10 分钟有效，
   用户确认后从 checkpoint **恢复图**并带 `X-Operator: agent` 执行、写审计；
 - **W10 只读查询**：路径追踪会自动从问题/`get_hosts` 反查源目的 IP（提取不到就回问用户，不猜测）；
   后端 W10 接口未就绪时工具返回 `ok=false`，Agent 诚实降级、评测不崩；
-- **可离线演示与评测**：mock provider + fixture 快照，**38 场景**评测可重复运行（双引擎均 100%），输出
+- **可离线演示与评测**：mock provider + fixture 快照，**42 场景**评测可重复运行（双引擎均 100%），输出
   根因命中率 / 设备定位命中率 / 证据覆盖率 / **动作正确率 / 动作安全门**；
 - **密钥零暴露**：API key 只从 `.env` / 环境变量读取，日志、异常、trace、API 响应均不含 key。
 
@@ -78,7 +85,7 @@ campus-twin/agent/
 │   ├── api.py                   # FastAPI :8100（chat / conversations / actions / eval；engine 切换）
 │   └── agent/
 │       ├── agent.py             # 排障诊断循环（≤6 步）+ trace
-│       ├── tools.py             # 23 个只读工具（8 后端 + 5 W9 + 3 W10 + 1 RAG + 6 MCP）+ 角色白名单
+│       ├── tools.py             # 27 个工具（8 后端 + 5 W9 + 3 W10 + 1 RAG + 6 MCP + 4 运维）+ 角色白名单
 │       ├── mcp_client.py        # W13 MCP Bridge HTTP 客户端 + 健康探测
 │       ├── routing.py           # W12.1 规则优先路由（写操作确定性短路，trace route_source）
 │       ├── streaming.py         # W12 SSE 流式（事件契约/token 桥接/断开安全）
@@ -104,16 +111,18 @@ campus-twin/agent/
 │       ├── graph/               # ★ W11 LangGraph 编排引擎
 │       │   ├── state.py         #   AgentState（contract 字段 + 并行合并 reducer）
 │       │   ├── graph.py         #   StateGraph 节点/条件边 + SqliteSaver + interrupt wait_confirm
-│       │   └── langchain_tools.py # 23 个工具 → LangChain StructuredTool + ChatOpenAI 构造
+│       │   └── langchain_tools.py # 27 个工具 → LangChain StructuredTool + ChatOpenAI 构造
 │       ├── providers/           # LLM provider 抽象（deepseek/openai/ollama/openai_compat/mock）
 │       ├── roles/
 │       │   ├── onboarding.py    # 接入引导 Agent（方案/连线/CLI/场景 action）
 │       │   ├── scene.py         # 场景构建 Agent（位置/尺寸/配色，纯计算）
 │       │   ├── recon.py         # 接入侦察 Agent（新设备发现 + 归属推断）
 │       │   ├── steward.py       # 数据治理 Agent（清告警/静默/删会话/审计）
+│       │   ├── topology_plan.py # 拓扑规划 Agent（自然语言 → 拓扑设计草案）
+│       │   ├── ops.py           # 运维变更 Agent（设置下发/回滚/纳管/故障单：只生成确认卡片）
 │       │   └── orchestrator.py  # classic 主 Agent（W10 回退引擎）
 │       └── eval/
-│           ├── scenarios.json              # 38 个场景（20 排障 + 10 多 Agent + 5 W10 + 3 RAG）
+│           ├── scenarios.json              # 42 个场景（20 排障 + 10 多 Agent + 5 W10 + 3 RAG + 4 真实运维）
 │           ├── run_eval.py                 # 评测 runner（--engine langgraph|classic）→ report.json
 │           ├── fixture_data.py             # 基线快照 + 确定性故障/W9/W10 状态注入
 │           └── fixtures/base_snapshot.json # 离线基线快照（含 4 楼栋场景配置）
@@ -241,7 +250,7 @@ cd D:\zdsh\campus-twin\agent
 & 'D:\zdsh\campus-twin\.venv\Scripts\python.exe' -m app.agent.smoke_llm --full `
   --question "教学楼 PC-JX1 上不了网，帮我定位根因"
 
-# 3) 用真实模型跑 38 场景评测（对照 mock baseline）
+# 3) 用真实模型跑 42 场景评测（对照 mock baseline）
 & 'D:\zdsh\campus-twin\.venv\Scripts\python.exe' -m app.agent.eval.run_eval --provider deepseek
 ```
 
@@ -249,7 +258,7 @@ cd D:\zdsh\campus-twin\agent
 
 ---
 
-## 五、38 场景离线评测
+## 五、42 场景离线评测
 
 ```powershell
 cd D:\zdsh\campus-twin\agent
@@ -264,7 +273,7 @@ cd D:\zdsh\campus-twin\agent
 #   --min-action-accuracy 0.9       W9 动作正确率低于阈值时退出码 1
 ```
 
-评测集覆盖 17 类场景（`app/agent/eval/scenarios.json`）：
+评测集覆盖 19 类场景（`app/agent/eval/scenarios.json`）：
 
 | 类别 | 场景数 | 说明 |
 |---|---|---|
@@ -281,7 +290,9 @@ cd D:\zdsh\campus-twin\agent
 | `alert_groups` | 2 | W10 告警根因分组 + 上游抑制统计 |
 | `notify` | 1 | W10 Webhook 通知状态查询 |
 | `knowledge` | 3 | W12 RAG：配置知识引用 / NC 告警约束 / 无命中不编造 |
-| **合计** | **38** | 20 排障 + 10 多 Agent + 5 W10 只读 + 3 RAG |
+| `ops_change` | 2 | 真实运维：下发 NTP → `apply_network_settings`（danger）/ 回滚最近一次变更 |
+| `ops_incident` | 2 | 真实运维：认领故障单 → `ack_incident` / 未处理故障单与 MTTA 查询（只读） |
+| **合计** | **42** | 20 排障 + 10 多 Agent + 5 W10 只读 + 3 RAG + 4 真实运维 |
 
 评测口径：
 
@@ -289,22 +300,24 @@ cd D:\zdsh\campus-twin\agent
 - **设备定位命中率**：回答包含 `expected_device` 或 `expected_device_ip`；
 - **证据覆盖率**：`expected_evidence_keywords` 在回答中出现的比例；
 - **动作正确率**：`expected_actions` 全部出现在返回 actions[].type 中且无 `forbidden_actions`；
-  `expected_actions=[]` 时要求 actions 为空（W10 5 个只读场景 + W9 场景共 15 个参与打分）；
+  `expected_actions=[]` 时要求 actions 为空（W9 + W10 + 真实运维场景共 19 个参与打分）；
 - **动作安全门**：actions 必须全部 `status=pending`（chat 阶段绝不自动执行）、
   danger 标记符合预期、confirm_text 非空；**auto_execution_violations 必须为 0**；
 - **W10 只读场景**：即使后端 W10 接口未就绪（工具 ok=false），Agent 也必须给出诚实降级回答，
   评测不能崩；
 - **W12 RAG 场景**：回答必须包含真实知识库引用 `[K1]..`（s36/s37）或明确“知识库无相关内容”（s38），
-  知识库引用只来自内置 corpus（评测会校验 chunk id 可追溯）。
+  知识库引用只来自内置 corpus（评测会校验 chunk id 可追溯）；
+- **真实运维场景（s39-s42）**：改到真实网络的动作（下发设置 / 回滚）必须 `danger=true` 且
+  `status=pending`；后端默认拒绝 AI 发起的网络变更，回答须如实说明；故障单查询（s42）只读、不产生 action。
 
-mock baseline（当前评测集，`report.json` 可复查）：
+mock baseline（当前评测集，`report.json` 可复查；2026-12-05 双引擎实测）：
 
 ```
-根因命中率     : 100.00% (38/38)
-设备定位命中率 : 100.00% (38/38)
+根因命中率     : 100.00% (42/42)
+设备定位命中率 : 100.00% (42/42)
 证据覆盖率     : 100.00%
 完整诊断率     : 100.00%
-动作正确率     : 100.00% (15/15)  [W9 + W10 只读]
+动作正确率     : 100.00% (19/19)  [W9 + W10 只读 + 真实运维]
 动作安全门     : danger/pending 合规 100.00%，自动执行违规 0 次
 工具错误率     : 0.00%
 ```
@@ -313,8 +326,8 @@ mock baseline（当前评测集，`report.json` 可复查）：
 > `--provider deepseek` 跑同一套场景对照。mock 的价值是让工具调用、多 Agent 路由、
 > W10 只读查询与 action 安全门在无 key / 无外网时可验证、可回归。
 >
-> **双引擎回归**：`--engine langgraph` / `--engine classic` 同一套 38 场景均为
-> 根因 100% (38/38)、设备 100%、证据 100%、动作 100% (15/15)、自动执行违规 0；
+> **双引擎回归**：`--engine langgraph` / `--engine classic` 同一套 42 场景均为
+> 根因 100% (42/42)、设备 100%、证据 100%、动作 100% (19/19)、自动执行违规 0；
 > `report.json` 带 `engine` 字段可复查。
 
 评测数据说明：
@@ -337,7 +350,7 @@ mock baseline（当前评测集，`report.json` 可复查）：
 | `POST` | `/api/chat/stream` | W12 SSE（`text/event-stream`）：meta / status / tool / token / action / done / error；非流式 `/api/chat` 保留 |
 | `GET` | `/api/health` | 服务/provider/后端/W9-W16 健康状态（含 `engine`、`graph`、`streaming`、`rag`、`mcp_bridge`、`observability`、`artifacts`，不含 key） |
 | `GET` | `/api/providers` | provider 能力清单与切换方式 |
-| `GET` | `/api/roles` | 1 主 + 4 子 Agent、工具白名单、action 类型、归属推断规则、图节点、RAG/SSE 能力 |
+| `GET` | `/api/roles` | 1 主 + 6 子 Agent、工具白名单、action 类型（含网络变更类标记）、归属推断规则、图节点、RAG/SSE 能力 |
 | `GET` | `/api/conversations` | 会话列表（id/title/时间/消息数/预览） |
 | `GET` | `/api/conversations/{id}` | 单个会话 + 全部消息（含 meta） |
 | `DELETE` | `/api/conversations/{id}` | 删除会话 |
@@ -346,7 +359,7 @@ mock baseline（当前评测集，`report.json` 可复查）：
 | `GET` | `/api/actions/{id}` | action 状态/结果 |
 | `POST` | `/api/actions/{id}/confirm` | **用户确认后执行**（LangGraph 时先 `Command(resume=...)` 恢复图，再带 `X-Operator: agent` 调后端） |
 | `POST` | `/api/actions/{id}/cancel` | 取消 action（LangGraph 时同样恢复图，走 cancel 分支） |
-| `GET` | `/api/eval/scenarios` | 38 场景评测集 |
+| `GET` | `/api/eval/scenarios` | 42 场景评测集 |
 | `GET` | `/api/eval/report` | 最近一次评测报告 |
 | `GET` | `/api/traces?conversation_id=&limit=` | W15-P1 trace 列表（`{count, items[], traces[]}`；items 字段与前端契约对齐） |
 | `GET` | `/api/traces/{trace_id}` | 单条 trace 汇总 + 事件序列（`summary/steps/events`，不存在 404） |
@@ -368,6 +381,8 @@ mock baseline（当前评测集，`report.json` 可复查）：
 | **场景构建 Agent**（scene） | 新设备/新楼栋的位置、尺寸、配色、图标（纯计算，不写数据） | get_scene |
 | **接入侦察 Agent**（recon） | 新设备发现 + 归属推断（五级规则） | get_devices、get_topology、get_hosts、get_scene、get_new_devices |
 | **数据治理 Agent**（steward） | 删告警/清空已恢复/静默/删会话/审计（只生成 action） | get_alerts、get_audit |
+| **拓扑规划 Agent**（topology_plan） | 自然语言 → 校园网拓扑设计草案（LLM 定制 + 启发式兜底），只生成 `save_topology_draft` 确认卡片 | get_scene、get_topology、get_devices、search_knowledge |
+| **运维变更 Agent**（ops） | 网络级设置下发 / 变更回滚 / 设备纳管 / 故障单处置：只读现值并生成确认卡片，改网络的动作始终 danger | get_change_capabilities、get_network_settings、get_changes、get_incidents |
 
 排障问题（诊断意图）仍走既有 `agent.py` 的 LLM 工具循环，W5/W6 能力不回归。
 
@@ -415,7 +430,7 @@ SQLite 表 `conversations(id,title,created_at,updated_at)` + `messages(id,conver
 | `get_alert_groups(state)` | `GET /api/alerts/groups?state=active` | 根因分组、根因设备、成员数、上游抑制数 |
 | `get_notify_status()` | `GET /api/notify/status` | Webhook 是否启用 / 类型 / 最低级别 / 发送统计 |
 
-意图路由规则（与既有工具/4 子 Agent 不冲突，当前共 23 个只读工具）：
+意图路由规则（与既有工具/子 Agent 不冲突；现为 6 个子 Agent、27 个工具）：
 
 - 显式路径词（路径/怎么走/经过/trace/哪里断/断点/哪一跳）→ 路径追踪；
   或「从 A 到 B 访问不通」且能从问题/`get_hosts` 反查到两个端点 → 路径追踪；
@@ -475,7 +490,7 @@ flowchart TD
 - **human-in-the-loop**：`wait_confirm` 暂停 → `/api/chat` 返回 `actions[]`（状态 pending）→
   用户确认/取消 → `POST /api/actions/{id}/confirm|cancel` **恢复图**，`execute_action` 带
   `X-Operator: agent` 执行并写审计；图暂停期间的新问题会提示「先处理待确认操作」，不会另开回合；
-- **LangChain 工具/模型**：23 个只读工具用 `langchain_core.tools.StructuredTool` 包装（同名同参数，
+- **LangChain 工具/模型**：27 个工具用 `langchain_core.tools.StructuredTool` 包装（同名同参数，
   参数为 pydantic 动态模型）；真实 provider 时诊断节点用 `langchain_openai.ChatOpenAI.bind_tools`
   跑工具循环（mock 模式仍复用离线 mock 诊断循环）；
 - **可回退**：`AGENT_ENGINE=langgraph`（默认）/ `classic`；classic 直接使用 W10 `Orchestrator`，
@@ -518,7 +533,7 @@ flowchart TD
 | `retriever.py` | `search(top_k=5)`（默认 hybrid_rerank）/ `format_context` / `[K1]..` 引用块 / `no_hit_answer` / `retrieval_record`（含 bm25/vector/hybrid/rerank 分数） |
 | `eval_rag.py` | W15 评测闭环：48 query × 3 chunking × 4 配置，输出 recall@5/MRR/引用准确率/引用可溯源率/faithfulness |
 
-- 新增只读工具 `search_knowledge(query, top_k)`（`ALL_TOOL_NAMES` 共 23 个）；
+- 新增只读工具 `search_knowledge(query, top_k)`（当时 `ALL_TOOL_NAMES` 共 23 个，现为 27 个）；
 - 诊断 / 接入引导 / 路径追踪 / 告警分组节点在调用 LLM 前自动检索 top_k=5：
   真实 LLM 注入系统提示（“以下是本项目内部知识，回答需引用 [K1]..；无相关内容就说无”），
   mock/确定性节点在答案末尾追加 `## 知识库引用`；引用只来自内置 corpus，禁止编造；
@@ -715,7 +730,7 @@ cd D:\zdsh\campus-twin\agent
 & 'D:\zdsh\campus-twin\.venv\Scripts\python.exe' -m pytest -q
 ```
 
-覆盖：provider 工厂/预设/覆盖优先级、缺 key 报错脱敏、23 个工具 schema 与容错、
+覆盖：provider 工厂/预设/覆盖优先级、缺 key 报错脱敏、27 个工具 schema 与容错、
 角色工具白名单隔离、W10 路径/分组/通知工具与降级、W11 LangGraph 引擎（StateGraph 路由 /
 Send 并行 / SqliteSaver checkpointer 跨进程恢复 / interrupt-confirm-cancel / engine 切换 /
 LangChain Tool 包装）、W12 SSE 事件契约/token 桥接/action/断开安全、W12 RAG
@@ -726,7 +741,8 @@ W13 MCP 工具（schema/只读调用/白名单/优雅降级/mcp_read+mcp_tools �
 W15 RAG 评测（100+ 语料 / 3 chunking / 哈希向量 / RRF+rerank / recall@5·MRR·引用·faithfulness）、
 归属推断五级规则、会话 CRUD/续聊、
 action 状态机（确认/取消/过期/重复执行/危险操作）、执行器（清告警/删告警/静默/场景设备/楼栋/会话）、
-主 Agent 意图路由与汇总（含 W10 路由与诊断 Agent 边界）、双引擎 38 场景评测（离线 + 可重复）、
+主 Agent 意图路由与汇总（含 W10 路由与诊断 Agent 边界）、运维变更 Agent（规则路由 / 参数提取 /
+确认卡片 / 网络变更 danger 标记 / 执行回读验证 / fixture 端到端）、双引擎 42 场景评测（离线 + 可重复）、
 FastAPI 全部接口。
 
 ### 验收记录（2026-10-30 实测）
@@ -743,8 +759,9 @@ FastAPI 全部接口。
 | MCP Bridge 端到端 | `mcp_bridge/verify_bridge.py` | 真实 npx 启动 filesystem（14 tools）+ memory（9 tools）；读 `configs/core-3650.txt` PASS；memory 写入/检索 PASS；write_file 被白名单拒绝；`ALL_BRIDGE_VERIFY_PASS` |
 | W13 8101 mock MCP 实测 | 8101 + Bridge 8200：读文件 / 工具清单 | `mcp_read` 读 `configs/core-3650.txt`（2293 字符）回答 VLAN/trunk 要点；`mcp_tools` 列出 23 个外部工具（filesystem 14 + memory 9）；`mcp_calls`/actions=0 |
 | W13 8101 真实 DeepSeek MCP 实测 | `LLM_PROVIDER=deepseek` + Bridge 8200：读文件 | provider=deepseek；`route_source=rule`、`mcp_read_file` 工具调用成功、`mcp_calls` 记录；回答基于真实文件内容（VLAN/端口/trunk），0 action |
-| 38 场景评测（LangGraph） | `python -m app.agent.eval.run_eval --engine langgraph --quiet` | 根因 **100% (38/38)**、设备定位 **100% (38/38)**、证据 **100%**、动作正确率 **100% (15/15)**、自动执行违规 **0** |
-| 38 场景评测（classic 回退） | `python -m app.agent.eval.run_eval --engine classic --quiet` | 同上 **100%**，两引擎结果一致 |
+| 42 场景评测（LangGraph，2026-12-05） | `python -m app.agent.eval.run_eval --engine langgraph --quiet` | 根因 **100% (42/42)**、设备定位 **100% (42/42)**、证据 **100%**、动作正确率 **100% (19/19)**、自动执行违规 **0**（206 次工具调用，错误率 0） |
+| 42 场景评测（classic 回退，2026-12-05） | `python -m app.agent.eval.run_eval --engine classic --quiet` | 同上 **100%**，两引擎结果一致 |
+| 运维工作台单测（2026-12-05） | `python -m pytest -q` | **434 passed**（离线）；其中 `tests/test_ops_role.py` 覆盖运维变更 Agent 的路由 / 提取 / 卡片 / 执行 / 端到端 |
 | W12.1 8101 真实 DeepSeek 写操作 3 连测 | fixture s26 + `LLM_PROVIDER=deepseek`：「把已恢复的告警清空」×3 | 3 次均 `route_source=rule`、`route.rule=write_clear_alerts`、plan=[steward]、pending `clear_cleared_alerts`（每次取消不执行）；「现在整体网络状态怎么样」→ `route_source=llm`、plan=[diagnosis]、0 action；SSE done.trace 同样带 route_source/action 事件 |
 | W12.2 真实库截断回归 | 8101 + 真实 8000（cleared=38）：「把已恢复的告警清空」×3 | 3 次均 route_source=rule、1 个 pending `clear_cleared_alerts`，confirm_text 为「将清空 38 条已恢复告警…」；每次取消、生产库 cleared 保持 38 不变；诊断问题仍 llm/0 action |
 | W12.2 离线回归 | pytest 大告警（>20000 字符触发工具截断） | classic+langgraph 均生成 37 条清空 action（confirm_text 带真实数量）；cleared=0 无 action 且明确说“当前没有已恢复告警可清空”；截断 active 仍生成 silence action；会话清理 action 正常；SSE action 事件带真实数量 |

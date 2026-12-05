@@ -90,7 +90,7 @@ def load_base_snapshot(path: Optional[Path] = None) -> Dict[str, Any]:
 
 
 def load_scenarios(path: Optional[Path] = None) -> Dict[str, Any]:
-    """加载 35 场景评测集（返回 {"meta":..., "scenarios":[...]}）。"""
+    """加载 42 场景评测集（返回 {"meta":..., "scenarios":[...]}）。"""
     payload = _read_json(Path(path) if path else SCENARIOS_PATH)
     scenarios = payload.get("scenarios")
     if not isinstance(scenarios, list):

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AI 运维 Agent 38 场景评测 runner（W9/W10/W11/W12：20 排障 + 10 多 Agent + 5 W10 只读 + 3 RAG）。
+"""AI 运维 Agent 42 场景评测 runner（W9/W10/W11/W12 + 真实运维：20 排障 + 10 多 Agent + 5 W10 只读 + 3 RAG + 4 真实运维）。
 
 用法（在 campus-twin/agent 目录下）：
 

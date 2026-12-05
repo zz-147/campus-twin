@@ -7,7 +7,7 @@
   （内部按 ``AGENT_ENGINE`` 跑 LangGraph 图或 classic Orchestrator；interrupt 时返回 pending actions）
 - ``GET  /api/health``               服务/provider/后端数据源/W9-W11 健康状态（含 engine/graph，绝不返回 key）
 - ``GET  /api/providers``            provider 能力清单（切换方式说明）
-- ``GET  /api/roles``                主 Agent + 4 子 Agent、W10 只读能力、图节点与工具白名单
+- ``GET  /api/roles``                主 Agent + 6 子 Agent、W10 只读能力、图节点与工具白名单、网络变更类 action 标记
 - ``GET  /api/conversations``        会话列表；``GET/DELETE /api/conversations/{id}``
 - ``POST /api/conversations/clear``  清空会话（可保留当前会话）
 - ``GET  /api/actions/{id}``         查询 action 状态
@@ -16,7 +16,7 @@
   再带 X-Operator: agent 写后端）
 - ``POST /api/actions/{id}/cancel``  取消（LangGraph 同样恢复图走 cancel 分支）
 - ``POST /api/chat/stream``          W12 SSE 流式（text/event-stream：meta/status/tool/token/action/done/error）
-- ``GET  /api/eval/scenarios``       38 场景评测集
+- ``GET  /api/eval/scenarios``       42 场景评测集
 - ``GET  /api/eval/report``          最近一次评测报告
 
 启动（在 campus-twin/agent 目录）：

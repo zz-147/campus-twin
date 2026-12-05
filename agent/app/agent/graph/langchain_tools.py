@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把 Agent 的 23 个只读工具包装成 LangChain Tool（供 bind_tools / ToolNode 使用）。
+"""把 Agent 的 27 个工具（23 个只读 + 4 个运维查询）包装成 LangChain Tool（供 bind_tools / ToolNode 使用）。
 
 - 与现有工具**同名同参数**（名称/描述/JSON schema 参数都来自 ``OpsToolkit.schemas()``）；
 - 参数校验用 pydantic 动态模型（与 function-calling schema 对齐），LangChain

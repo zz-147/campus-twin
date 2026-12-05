@@ -190,7 +190,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 |---|---|
 | RAG 语料 | 当前 **316 chunk / 82 篇文档**（仓库运维文档启动时动态索引 + 12 篇 runbook；求职 / 演示 / 需求类文档已移出索引；W15 评测时为 56 篇文档 → 107 chunk） |
 | RAG 评测 | 48 query（6 类），最佳 semantic：BM25 recall@5 1.0 / hybrid MRR **0.877** / hybrid+rerank faithfulness **0.660** / 可溯源 1.000 |
-| Agent 可靠性 | 419 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
+| Agent 可靠性 | 434 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
 | 断点恢复 | 图在 interrupt 暂停 → 进程退出 → 同 conversation_id 恢复 → 确认执行（不同 PID，总 4308ms） |
 | 可观测性 | `trace_events` 表 + `/api/traces`、`/api/traces/{id}`、`/api/metrics/agent`、`/api/rag/report`；前端「可观测性」页签 |
 | 部署/CI | Docker Compose 4 服务 2026-12-01 本机实测通过（build / up healthy / 四端点 HTTP 200）；**GitHub Actions 6 job 全绿**（Python 3.14 / Node 24） |
@@ -209,7 +209,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 | 告警 AI 根因摘要 | critical 告警卡片附带「🤖 AI 分析」：通知 worker 在发送前调 Agent `POST /api/summarize`（大模型 + 知识库命中 → 按告警类型的模板兜底，mock/离线环境也有产出）；只对“告警”卡片生成，恢复/巡检/测试卡片不调；`NOTIFY_AI_SUMMARY=0` 关闭，`NOTIFY_SUMMARY_TIMEOUT`（默认 8 秒）超时即发不带 AI 段的卡片；Agent 配了令牌时后端用 `AGENT_API_TOKEN`（回退 `API_TOKEN`）携带 |
 | 智能巡检 + AI 解读 | 定时（`INSPECTION_INTERVAL_SECONDS`，默认 3600）或手动（`POST /api/inspection/run`）聚合设备 / 主机 / 告警 / 采集状态生成巡检报告并推送卡片；报告附「AI 解读」（总体结论 + 风险 + 建议动作）：后端调 Agent `POST /api/summarize`（kind=inspection，大模型回 JSON → 解析不了用规则模板兜底），写进报告的 `ai_summary` 并随报告落盘，飞书 / 钉钉 / 企微巡检卡片和大屏「巡检报告」页都会显示；`INSPECTION_AI_SUMMARY=0` 关闭，Agent 不可用时报告照常生成 |
 | 知识库评测（2026-12-05 重跑，求职 / 演示 / 需求类文档已移出索引） | 316 默认 chunk / 82 文档 / 48 query / 4 配置；最佳 hybrid_rerank：recall@5 **0.940**、MRR 0.704、faithfulness 0.684、引用可溯源率 1.000；「引用准确率」（引用中相关占比）0.188。说明：这 48 条评测查询按早期语料设计，语料精简后召回与引用准确率下降（12-01 同口径为 recall@5 0.958 / 引用准确率 0.308），是索引纯度与评测分数之间的已知权衡 |
-| 测试 | 后端 **383 tests**、Agent **419 tests**、MCP 40、前端构建 34 modules（gzip JS 227.59 kB）；42 场景评测根因 / 设备定位 100%、动作 19/19、自动执行违规 0 |
+| 测试 | 后端 **383 tests**、Agent **434 tests**、MCP 40、前端构建 34 modules（gzip JS 227.59 kB）；42 场景评测根因 / 设备定位 100%、动作 19/19、自动执行违规 0 |
 | 实测 | 真实飞书群收到红/绿卡片（status 返回 masked URL、sent/failed 计数）；PT 故障注入后约 15 秒出告警（3 轮防抖确认）；设备添加 → PC-JX4 → 说「删掉刚加的」→ 确认卡片 → 删除成功 |
 
 飞书接入步骤见 [docs/飞书接入说明.md](docs/飞书接入说明.md)。
@@ -217,6 +217,8 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 ## 运维工作台：变更闭环 / 故障单 / 维护窗口
 
 平台从「监控 + 排障建议」延伸到「有人负责的处置流程」和「可回滚的真实变更」。接口语义于 2026-12-05 在 PT 9.0.0 + campus-v2（14 台设备）上实测。
+
+端到端实测（2026-12-05，14 台设备全部纳管可达）：AI 助手发起的下发被后端 403 拒绝且 NC 设置未变 → 人工下发 NTP → 回读一致 → 回滚 → NC 整份设置与变更前逐字节一致（sha256 相同）；重复回滚 409、非法地址 422。
 
 | 能力 | 实现 | 入口 |
 |---|---|---|
@@ -230,7 +232,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 **能力边界（如实说明）**
 
 - 可下发的只有两类：网络级设置（NTP / Syslog / NetFlow / DNS / AAA）和设备纳管。PT 9.0.0 的 NC 上 QoS 策略接口返回畸形响应，平台不提供；NC 也不提供读取 running-config 或任意 CLI 下发。
-- 回读验证核对的是 NC 侧保存值；设备 running-config 是否生效需在设备 CLI 上人工确认（2026-12-05 实测：下发后 3650、ISR4331、2960 的 running-config 随之变化）。
+- 回读验证核对的是 NC 侧保存值；设备 running-config 是否生效需在设备 CLI 上人工确认（2026-12-05 实测时人工在设备 CLI 上核对过：下发后 3650、ISR4331、2960 的 running-config 随之变化）。
 - 开关：`NC_WRITE_ENABLED`（默认 true，设为 false 则所有变更接口返回 403，平台只读）；`AGENT_NETWORK_CHANGES`（默认 false，AI 助手发起的网络变更被后端拒绝，卡片如实显示拒绝原因并引导到「变更管理」页由人执行）。
 - 变更类接口同样经过写接口门禁（Origin 白名单 / 可选 `API_TOKEN`），`X-Operator` 头记入审计与变更记录。
 
@@ -241,7 +243,7 @@ campus-twin/
 ├─ .github/workflows/ci.yml  GitHub Actions 6 job 离线 CI（backend/agent/mcp/feishu/frontend）
 ├─ docker-compose.yml  Docker Compose 一键启动（4 服务，2026-12-01 实测通过）
 ├─ backend/          采集+检测+运维工作台（FastAPI :8000，383 tests）
-├─ agent/            AI 运维 Agent（FastAPI :8100，419 tests，42 场景评测）
+├─ agent/            AI 运维 Agent（FastAPI :8100，434 tests，42 场景评测）
 ├─ mcp_server/       对外 MCP Server（stdio，10 tools/4 resources/3 prompts）
 ├─ mcp_bridge/       MCP Client 桥（filesystem/memory → Agent，:8200）
 ├─ feishu-bot/      飞书机器人（长连接双向接入，Node.js，无需公网）
