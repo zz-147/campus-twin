@@ -1,36 +1,37 @@
 {
-  "generated_at": "2026-12-01T10:18:31",
+  "generated_at": "2026-12-05T15:05:00",
   "engine": "pure-stdlib-hash-embedding-bm25-rrf-rerank",
   "corpus": {
-    "documents": 86,
-    "default_chunks": 361,
+    "documents": 82,
+    "default_chunks": 316,
     "strategies": {
       "fixed": {
-        "count": 736,
-        "avg_length": 220.2,
+        "count": 593,
+        "avg_length": 217.2,
         "min_length": 2,
         "max_length": 240
       },
       "section": {
-        "count": 361,
-        "avg_length": 379.1,
+        "count": 316,
+        "avg_length": 345.3,
         "min_length": 44,
         "max_length": 1244
       },
       "semantic": {
-        "count": 606,
-        "avg_length": 255.5,
+        "count": 488,
+        "avg_length": 252.6,
         "min_length": 22,
         "max_length": 1112
       }
     }
   },
   "queries": {
-    "count": 48,
+    "count": 50,
     "categories": [
       "MCP",
       "拓扑",
       "故障",
+      "真实运维",
       "约束",
       "评测",
       "配置"
@@ -46,165 +47,165 @@
   "strategies": {
     "fixed": {
       "stats": {
-        "count": 736,
-        "avg_length": 220.2,
+        "count": 593,
+        "avg_length": 217.2,
         "min_length": 2,
         "max_length": 240
       },
       "configs": {
         "bm25": {
-          "recall_at_5": 0.8125,
-          "mrr": 0.6528,
-          "citation_precision": 0.2125,
+          "recall_at_5": 0.84,
+          "mrr": 0.6867,
+          "citation_precision": 0.228,
           "citation_traceability": 1.0,
-          "faithfulness": 0.7154,
-          "queries": 48
+          "faithfulness": 0.6862,
+          "queries": 50
         },
         "vector": {
-          "recall_at_5": 0.6042,
-          "mrr": 0.4014,
-          "citation_precision": 0.1375,
+          "recall_at_5": 0.62,
+          "mrr": 0.4447,
+          "citation_precision": 0.148,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6424,
-          "queries": 48
+          "faithfulness": 0.6182,
+          "queries": 50
         },
         "hybrid": {
-          "recall_at_5": 0.7292,
-          "mrr": 0.5413,
-          "citation_precision": 0.1833,
+          "recall_at_5": 0.78,
+          "mrr": 0.5703,
+          "citation_precision": 0.196,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6919,
-          "queries": 48
+          "faithfulness": 0.6686,
+          "queries": 50
         },
         "hybrid_rerank": {
-          "recall_at_5": 0.7708,
-          "mrr": 0.584,
-          "citation_precision": 0.1917,
+          "recall_at_5": 0.8,
+          "mrr": 0.6347,
+          "citation_precision": 0.208,
           "citation_traceability": 1.0,
-          "faithfulness": 0.7013,
-          "queries": 48
+          "faithfulness": 0.6755,
+          "queries": 50
         }
       }
     },
     "section": {
       "stats": {
-        "count": 361,
-        "avg_length": 379.1,
+        "count": 316,
+        "avg_length": 345.3,
         "min_length": 44,
         "max_length": 1244
       },
       "configs": {
         "bm25": {
-          "recall_at_5": 0.8333,
-          "mrr": 0.6962,
-          "citation_precision": 0.1667,
+          "recall_at_5": 0.86,
+          "mrr": 0.715,
+          "citation_precision": 0.172,
           "citation_traceability": 1.0,
-          "faithfulness": 0.7092,
-          "queries": 48
+          "faithfulness": 0.6902,
+          "queries": 50
         },
         "vector": {
-          "recall_at_5": 0.875,
-          "mrr": 0.6997,
-          "citation_precision": 0.175,
+          "recall_at_5": 0.9,
+          "mrr": 0.7023,
+          "citation_precision": 0.18,
           "citation_traceability": 1.0,
-          "faithfulness": 0.691,
-          "queries": 48
+          "faithfulness": 0.6738,
+          "queries": 50
         },
         "hybrid": {
-          "recall_at_5": 0.8958,
-          "mrr": 0.7014,
-          "citation_precision": 0.1792,
+          "recall_at_5": 0.92,
+          "mrr": 0.7097,
+          "citation_precision": 0.184,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6928,
-          "queries": 48
+          "faithfulness": 0.6688,
+          "queries": 50
         },
         "hybrid_rerank": {
-          "recall_at_5": 0.8958,
-          "mrr": 0.6809,
-          "citation_precision": 0.1792,
+          "recall_at_5": 0.94,
+          "mrr": 0.7043,
+          "citation_precision": 0.188,
           "citation_traceability": 1.0,
-          "faithfulness": 0.7013,
-          "queries": 48
+          "faithfulness": 0.6837,
+          "queries": 50
         }
       }
     },
     "semantic": {
       "stats": {
-        "count": 606,
-        "avg_length": 255.5,
+        "count": 488,
+        "avg_length": 252.6,
         "min_length": 22,
         "max_length": 1112
       },
       "configs": {
         "bm25": {
-          "recall_at_5": 0.9583,
-          "mrr": 0.7941,
-          "citation_precision": 0.3083,
+          "recall_at_5": 0.98,
+          "mrr": 0.8197,
+          "citation_precision": 0.32,
           "citation_traceability": 1.0,
-          "faithfulness": 0.7046,
-          "queries": 48
+          "faithfulness": 0.6972,
+          "queries": 50
         },
         "vector": {
-          "recall_at_5": 0.8958,
-          "mrr": 0.8021,
-          "citation_precision": 0.275,
+          "recall_at_5": 0.9,
+          "mrr": 0.81,
+          "citation_precision": 0.28,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6712,
-          "queries": 48
+          "faithfulness": 0.6629,
+          "queries": 50
         },
         "hybrid": {
-          "recall_at_5": 0.8958,
-          "mrr": 0.7882,
-          "citation_precision": 0.2833,
+          "recall_at_5": 0.92,
+          "mrr": 0.8133,
+          "citation_precision": 0.3,
           "citation_traceability": 1.0,
-          "faithfulness": 0.697,
-          "queries": 48
+          "faithfulness": 0.679,
+          "queries": 50
         },
         "hybrid_rerank": {
-          "recall_at_5": 0.9167,
-          "mrr": 0.7726,
-          "citation_precision": 0.3042,
+          "recall_at_5": 0.92,
+          "mrr": 0.7817,
+          "citation_precision": 0.316,
           "citation_traceability": 1.0,
-          "faithfulness": 0.6976,
-          "queries": 48
+          "faithfulness": 0.679,
+          "queries": 50
         }
       }
     }
   },
-  "best_strategy": "semantic",
+  "best_strategy": "section",
   "configs": {
     "bm25": {
-      "recall_at_5": 0.9583,
-      "mrr": 0.7941,
-      "citation_precision": 0.3083,
+      "recall_at_5": 0.86,
+      "mrr": 0.715,
+      "citation_precision": 0.172,
       "citation_traceability": 1.0,
-      "faithfulness": 0.7046,
-      "queries": 48
+      "faithfulness": 0.6902,
+      "queries": 50
     },
     "vector": {
-      "recall_at_5": 0.8958,
-      "mrr": 0.8021,
-      "citation_precision": 0.275,
+      "recall_at_5": 0.9,
+      "mrr": 0.7023,
+      "citation_precision": 0.18,
       "citation_traceability": 1.0,
-      "faithfulness": 0.6712,
-      "queries": 48
+      "faithfulness": 0.6738,
+      "queries": 50
     },
     "hybrid": {
-      "recall_at_5": 0.8958,
-      "mrr": 0.7882,
-      "citation_precision": 0.2833,
+      "recall_at_5": 0.92,
+      "mrr": 0.7097,
+      "citation_precision": 0.184,
       "citation_traceability": 1.0,
-      "faithfulness": 0.697,
-      "queries": 48
+      "faithfulness": 0.6688,
+      "queries": 50
     },
     "hybrid_rerank": {
-      "recall_at_5": 0.9167,
-      "mrr": 0.7726,
-      "citation_precision": 0.3042,
+      "recall_at_5": 0.94,
+      "mrr": 0.7043,
+      "citation_precision": 0.188,
       "citation_traceability": 1.0,
-      "faithfulness": 0.6976,
-      "queries": 48
+      "faithfulness": 0.6837,
+      "queries": 50
     }
   },
-  "elapsed_ms": 8003.0
+  "elapsed_ms": 7991.1
 }
