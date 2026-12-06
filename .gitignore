@@ -43,6 +43,8 @@ logs/
 .edge-profile*/
 *.tmp
 tmp*/
+pt/*.pkt                                      # 抓包文件（演示录制，体积大且每次可能变）
+agent/app/agent/eval/recovery_report.json     # 评测产物（pytest 运行时刷新，含临时路径）
 
 # ===== 体积较大的自动生成截图（作品集精选图在 docs/作品集截图/ 保留）=====
 frontend/docs/
