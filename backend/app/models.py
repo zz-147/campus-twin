@@ -801,6 +801,9 @@ class Alert(BaseModel):
     # open / silenced：silenced 仅用于活跃告警静默（不删除、不改变 state）
     status: str = "open"
     silenced_at: Optional[float] = None
+    # v10 依赖抑制：非空 = 被上游设备级故障（device_unreachable/device_offline）抑制，
+    # 值为父告警的 dedup_key；告警仍保留可追溯，但活跃统计里单独计数。
+    suppressed_by: Optional[str] = None
     source: SourceType = "netcon"
     acknowledged: bool = False
 

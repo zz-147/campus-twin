@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from app.collectors.base import CollectResult
 from app.collectors.simulator import SimulatorDriver
 from app.config import Settings
-from app.models import Device, HealthIssue, Link, Topology, TopologyNode
+from app.models import Alert, Device, HealthIssue, Link, Topology, TopologyNode
 from app.pipeline import CollectorPipeline
 from app.store import Store
 
@@ -201,4 +201,124 @@ class TestPipelinePollOnce:
             "mem_pct",
         }
         assert all(point.source == "simulator" for point in points)
+
+
+class TestAlertDependencySuppression:
+    """告警依赖抑制：设备级故障抑制下挂主机的 host_down 衍生噪声。"""
+
+    def _make_pipeline(self, tmp_path):
+        settings = Settings(
+            db_path=str(tmp_path / "campus.db"),
+            driver="simulator",
+            poll_interval=3600.0,
+        )
+        store = Store(settings.db_path)
+        store.init_db()
+        simulator = SimulatorDriver(settings)
+        pipeline = CollectorPipeline(
+            settings=settings,
+            store=store,
+            driver=simulator,
+            metrics_driver=simulator,
+        )
+        return pipeline, store
+
+    @staticmethod
+    def _alerts(device_outage: str = "sw1", host_device: str = "sw1") -> List[Alert]:
+        return [
+            Alert(
+                alert_type="device_unreachable", severity="critical",
+                title="设备不可达：SW-1", dedup_key="device_unreachable:" + device_outage,
+                device_id=device_outage, state="active",
+            ),
+            Alert(
+                alert_type="host_down", severity="critical",
+                title="主机离线：PC-1", dedup_key="host_down:pc1",
+                device_id=host_device, state="active",
+            ),
+        ]
+
+    def test_host_alert_suppressed_when_access_device_unreachable(self, tmp_path):
+        pipeline, store = self._make_pipeline(tmp_path)
+        store.save_alert_events(self._alerts())
+
+        suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+        assert suppressed == {"host_down:pc1": "device_unreachable:sw1"}
+        assert store.active_alert("host_down:pc1")["suppressed_by"] == "device_unreachable:sw1"
+        assert store.alert_stats()["suppressed"] == 1
+
+    def test_unrelated_host_keeps_normal_alert(self, tmp_path):
+        pipeline, store = self._make_pipeline(tmp_path)
+        store.save_alert_events(self._alerts(device_outage="sw1", host_device="sw2"))
+
+        suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+        assert suppressed == {}
+        assert store.active_alert("host_down:pc1")["suppressed_by"] is None
+        assert store.alert_stats()["suppressed"] == 0
+
+    def test_marker_cleared_after_parent_recovers(self, tmp_path):
+        pipeline, store = self._make_pipeline(tmp_path)
+        store.save_alert_events(self._alerts())
+        pipeline._apply_dependency_suppression()  # noqa: SLF001
+
+        store.resolve_alert("device_unreachable:sw1", observed_at=100.0, reason="设备恢复")
+        suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+
+        assert suppressed == {}
+        assert store.active_alert("host_down:pc1")["suppressed_by"] is None
+        assert store.alert_stats()["suppressed"] == 0
+
+
+class TestFlapSuppression:
+    """抖动抑制：窗口内反复恢复的目标，复发告警不再发通知。"""
+
+    def _make_pipeline(self, tmp_path, clock, **overrides):
+        settings = Settings(
+            db_path=str(tmp_path / "campus.db"),
+            driver="simulator",
+            poll_interval=3600.0,
+            **overrides,
+        )
+        store = Store(settings.db_path)
+        store.init_db()
+        simulator = SimulatorDriver(settings)
+        return CollectorPipeline(
+            settings=settings,
+            store=store,
+            driver=simulator,
+            metrics_driver=simulator,
+            clock=clock,
+        )
+
+    def test_repeated_recoveries_mark_flapping(self, tmp_path):
+        now = [1000.0]
+        pipeline = self._make_pipeline(
+            tmp_path, lambda: now[0], flap_suppress_count=3, flap_suppress_window_seconds=1800.0
+        )
+        for _ in range(3):
+            pipeline._note_recoveries([{"dedup_key": "host_down:h1"}])  # noqa: SLF001
+        assert pipeline._is_flapping("host_down:h1") is True  # noqa: SLF001
+        assert pipeline._is_flapping("host_down:other") is False  # noqa: SLF001
+
+    def test_flapping_expires_after_window(self, tmp_path):
+        now = [1000.0]
+        pipeline = self._make_pipeline(
+            tmp_path, lambda: now[0], flap_suppress_count=2, flap_suppress_window_seconds=60.0
+        )
+        pipeline._note_recoveries([{"dedup_key": "k"}])  # noqa: SLF001
+        pipeline._note_recoveries([{"dedup_key": "k"}])  # noqa: SLF001
+        assert pipeline._is_flapping("k") is True  # noqa: SLF001
+
+        now[0] += 61.0
+        pipeline._note_recoveries([])  # noqa: SLF001 - 触发窗口清理
+        assert pipeline._is_flapping("k") is False  # noqa: SLF001
+
+    def test_disabled_when_count_zero(self, tmp_path):
+        now = [1000.0]
+        pipeline = self._make_pipeline(
+            tmp_path, lambda: now[0], flap_suppress_count=0, flap_suppress_window_seconds=60.0
+        )
+        for _ in range(10):
+            pipeline._note_recoveries([{"dedup_key": "k"}])  # noqa: SLF001
+        assert pipeline._is_flapping("k") is False  # noqa: SLF001
 

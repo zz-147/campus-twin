@@ -38,7 +38,7 @@ from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
 
 logger = logging.getLogger("campus_twin.store")
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # meta 表里属于密钥、不能出现在任何诊断输出中的键（stats() 会经 /api/health 暴露）。
 SENSITIVE_META_KEYS = frozenset({"auth_secret"})
@@ -104,7 +104,10 @@ CREATE TABLE IF NOT EXISTS alerts (
     -- W9 数据管理：软删除（deleted_at 非空默认不出现在列表）+ 活跃告警静默
     deleted_at  REAL,
     status      TEXT NOT NULL DEFAULT 'open',
-    silenced_at REAL
+    silenced_at REAL,
+    -- v10 告警依赖抑制：非空 = 被上游设备级故障（device_unreachable/device_offline）抑制，
+    -- 值为父告警的 dedup_key。展示保留（可追溯），活跃统计里单独计数。
+    suppressed_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS metric_points (
@@ -463,6 +466,14 @@ class Store:
         # v8 -> v9：users 表（登录与角色）由 SCHEMA_SQL 建好；初始管理员由 AuthService
         # 在启动时 seed（表为空才建，口令来自 ADMIN_INITIAL_PASSWORD）。
 
+        # v9 -> v10：告警依赖抑制列 suppressed_by（父告警 dedup_key，可空）。
+        # 存量告警保持 NULL（未抑制），下一轮检测会重新计算。
+        alert_columns_v10 = {
+            row["name"] for row in conn.execute("PRAGMA table_info(alerts)").fetchall()
+        }
+        if "suppressed_by" not in alert_columns_v10:
+            conn.execute("ALTER TABLE alerts ADD COLUMN suppressed_by TEXT")
+
     def _backfill_metric_speed(self, conn: sqlite3.Connection) -> None:
         """迁移回填：用最近拓扑快照为历史指标补 speed_bps，并钳制越界旧值。
 
@@ -720,7 +731,7 @@ class Store:
         "alert_type, severity, title, detail, dedup_key, device_id, link_id, "
         "issue_id, created_at, source, acknowledged, observed_at, source_ts, "
         "state, resolved_at, clear_reason, stale_source, deleted_at, status, "
-        "silenced_at"
+        "silenced_at, suppressed_by"
     )
 
     def save_alerts(self, alerts: Iterable[Alert]) -> int:
@@ -734,7 +745,7 @@ class Store:
             return 0
         with self._db() as conn:
             conn.executemany(
-                "INSERT INTO alerts ({}) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)".format(
+                "INSERT INTO alerts ({}) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)".format(
                     self._ALERT_COLUMNS
                 ),
                 [
@@ -759,6 +770,7 @@ class Store:
                         alert.deleted_at,
                         alert.status or "open",
                         alert.silenced_at,
+                        alert.suppressed_by,
                     )
                     for alert in items
                 ],
@@ -796,6 +808,25 @@ class Store:
                 (dedup_key,),
             ).fetchone()
         return _row_to_alert_dict(row) if row is not None else None
+
+    def update_alert_suppressions(self, mapping: Dict[str, Optional[str]]) -> int:
+        """批量更新 active 告警的依赖抑制标记（dedup_key -> 父 dedup_key / None）。
+
+        只更新值发生变化的行；父级恢复后传 ``None`` 清空。返回实际更新条数。
+        """
+        if not mapping:
+            return 0
+        changed = 0
+        with self._db() as conn:
+            for key, parent in mapping.items():
+                cursor = conn.execute(
+                    "UPDATE alerts SET suppressed_by=? "
+                    "WHERE dedup_key=? AND state='active' AND deleted_at IS NULL "
+                    "AND IFNULL(suppressed_by, '') != ?",
+                    (parent, key, parent or ""),
+                )
+                changed += cursor.rowcount
+        return changed
 
     def last_silenced_at(self, dedup_key: str) -> Optional[float]:
         """该 dedup_key 最近一次被静默的时间戳（不论该行后来是否恢复/删除）。
@@ -1156,7 +1187,11 @@ class Store:
         return [_row_to_alert_dict(row) for row in rows]
 
     def alert_stats(self, include_deleted: bool = False) -> Dict[str, int]:
-        """按状态统计告警数量（/api/health、/api/alerts 摘要用；默认不含软删除）。"""
+        """按状态统计告警数量（/api/health、/api/alerts 摘要用；默认不含软删除）。
+
+        ``suppressed``：active 告警里被上游设备级故障抑制的条数（单独计数，
+        不改变 active 口径——列表里仍可见，只是不算“新增噪声”）。
+        """
         counts = {"active": 0, "cleared": 0, "info": 0}
         sql = "SELECT state, COUNT(*) AS cnt FROM alerts"
         if not include_deleted:
@@ -1164,11 +1199,17 @@ class Store:
         sql += " GROUP BY state"
         with self._db() as conn:
             rows = conn.execute(sql).fetchall()
+            filter_sql = "" if include_deleted else " AND deleted_at IS NULL"
+            suppressed_row = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE state='active' "
+                "AND suppressed_by IS NOT NULL" + filter_sql
+            ).fetchone()
         total = 0
         for row in rows:
             counts[row["state"]] = row["cnt"]
             total += row["cnt"]
         counts["total"] = total
+        counts["suppressed"] = int(suppressed_row[0]) if suppressed_row else 0
         return counts
 
     def prune_alerts(self, retention_days: float) -> int:

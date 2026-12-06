@@ -56,11 +56,14 @@ def bearer(token: str) -> Dict[str, str]:
     return {"Authorization": "Bearer {}".format(token)}
 
 
-def audit_rows(client: TestClient, action: str = None) -> list:
+def audit_rows(client: TestClient, action: str = None, headers: Dict[str, str] = None) -> list:
+    """读审计日志（接口要求登录会话或服务令牌，调用方按身份传 headers）。"""
     params = {"limit": 50}
     if action:
         params["action"] = action
-    return client.get("/api/audit", params=params).json()["items"]
+    response = client.get("/api/audit", params=params, headers=headers or {})
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
 
 
 def test_health_does_not_leak_session_secret(tmp_path: Path):
@@ -73,6 +76,36 @@ def test_health_does_not_leak_session_secret(tmp_path: Path):
         assert response.status_code == 200
         assert "auth_secret" not in response.text
         assert "auth_secret" not in response.json()["db"]["meta"]
+
+
+def test_audit_requires_login(tmp_path: Path):
+    """审计日志含操作人与操作详情：匿名 401，登录后（含只读角色）可看。"""
+    for client in make_app(tmp_path):
+        assert client.get("/api/audit").status_code == 401
+        assert client.get("/api/audit/export.csv").status_code == 401
+
+        admin = login(client)
+        admin_headers = bearer(admin["token"])
+        assert client.get("/api/audit", headers=admin_headers).status_code == 200
+
+        created = client.post(
+            "/api/users",
+            headers=admin_headers,
+            json={"username": "viewer1", "password": "viewer-pass-1", "role": "viewer"},
+        )
+        assert created.status_code == 200, created.text
+        viewer = login(client, "viewer1", "viewer-pass-1")
+        viewer_headers = bearer(viewer["token"])
+        assert client.get("/api/audit", headers=viewer_headers).status_code == 200
+        assert client.get("/api/audit/export.csv", headers=viewer_headers).status_code == 200
+
+
+def test_audit_allows_service_token(tmp_path: Path):
+    """服务令牌（MCP / CLI）仍可读审计：审计是排障依据，不该只限浏览器。"""
+    for client in make_app(tmp_path, api_token="svc-token-123"):
+        assert client.get("/api/audit").status_code == 401
+        response = client.get("/api/audit", headers={"X-API-Token": "svc-token-123"})
+        assert response.status_code == 200, response.text
 
 
 # --------------------------------------------------------------------------- #
@@ -129,9 +162,12 @@ def test_login_success_failure_and_audit(tmp_path: Path):
         assert bad.status_code == 401
         assert bad.json()["detail"] == "用户名或密码不正确"  # 不区分用户名 / 密码错误
 
-        actions = [row["action"] for row in audit_rows(client)]
+        actions = [row["action"] for row in audit_rows(client, headers=bearer(session["token"]))]
         assert "auth.login" in actions and "auth.login_failed" in actions
-        failed = next(row for row in audit_rows(client) if row["action"] == "auth.login_failed")
+        failed = next(
+            row for row in audit_rows(client, headers=bearer(session["token"]))
+            if row["action"] == "auth.login_failed"
+        )
         assert failed["result"] == "rejected" and failed["operator"] == "anonymous"
 
 
@@ -170,15 +206,23 @@ def test_write_requires_login_and_identity_comes_from_session(tmp_path: Path):
         blocked = _create_incident(client)
         assert blocked.status_code == 401
         assert blocked.json()["detail"] == "请先登录后再执行写操作"
-        denied = [row for row in audit_rows(client) if row["action"] == "access.unauthorized"]
+
+        session = login(client)
+        headers = bearer(session["token"])
+        denied = [
+            row for row in audit_rows(client, headers=headers)
+            if row["action"] == "access.unauthorized"
+        ]
         assert denied and denied[0]["result"] == "rejected"
         assert denied[0]["operator"] == "anonymous"
 
-        session = login(client)
         # 会话身份说了算：头里自报别人也会被改写成登录用户
-        response = _create_incident(client, {"X-Operator": "someone-else", **bearer(session["token"])})
+        response = _create_incident(client, {"X-Operator": "someone-else", **headers})
         assert response.status_code == 200, response.text
-        created = next(row for row in audit_rows(client) if row["action"] == "incident.create")
+        created = next(
+            row for row in audit_rows(client, headers=headers)
+            if row["action"] == "incident.create"
+        )
         assert created["operator"] == "admin"
 
 
@@ -220,7 +264,10 @@ def test_operator_can_write_but_not_manage_users(tmp_path: Path):
 
         ok = _create_incident(client, bearer(duty["token"]))
         assert ok.status_code == 200
-        created = next(row for row in audit_rows(client) if row["action"] == "incident.create")
+        created = next(
+            row for row in audit_rows(client, headers=bearer(duty["token"]))
+            if row["action"] == "incident.create"
+        )
         assert created["operator"] == "zhangsan"
 
         listing = client.get("/api/users", headers=bearer(duty["token"]))
@@ -238,7 +285,10 @@ def test_service_token_keeps_working_but_cannot_manage_users(tmp_path: Path):
         # Agent / CLI：服务令牌 + X-Operator 自报身份（现状不变）
         ok = _create_incident(client, {"X-API-Token": "svc-token-123", "X-Operator": "agent"})
         assert ok.status_code == 200, ok.text
-        created = next(row for row in audit_rows(client) if row["action"] == "incident.create")
+        created = next(
+            row for row in audit_rows(client, headers={"X-API-Token": "svc-token-123"})
+            if row["action"] == "incident.create"
+        )
         assert created["operator"] == "agent"
 
         bad = _create_incident(client, {"X-API-Token": "wrong"})
@@ -316,7 +366,10 @@ def test_admin_user_management_rules(tmp_path: Path):
             "/api/auth/me", headers=bearer(ops_session["token"])
         ).json()["authenticated"] is False
         assert login(client, "ops1", "brand-new-pass")["token"]
-        reset_rows = [row for row in audit_rows(client) if row["action"] == "auth.password.reset"]
+        reset_rows = [
+            row for row in audit_rows(client, headers=bearer(admin["token"]))
+            if row["action"] == "auth.password.reset"
+        ]
         assert reset_rows and reset_rows[0]["operator"] == "admin"
 
 

@@ -168,7 +168,7 @@ def test_v7_to_v8_adds_ledger_tables_and_keeps_incidents(tmp_path):
 
     store = Store(db_path)
     store.init_db()
-    assert store.stats()["meta"].get("schema_version") == str(SCHEMA_VERSION) == "9"
+    assert store.stats()["meta"].get("schema_version") == str(SCHEMA_VERSION) == "10"
     assert store.load_incidents()[0]["title"] == "旧故障单"
     # 老库没有账本数据：可用率从升级后开始累计，升级前的单子一条不动
     assert store.observation_series(0, T0 + DAY) == []

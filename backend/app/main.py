@@ -518,6 +518,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     AUTH_POSTS = {"/api/auth/login", "/api/auth/change-password"}
     # 只有登录的管理员能动：服务令牌（X-API-Token）也不放行——改账号必须是有登录态的人
     ADMIN_WRITE_PREFIXES = ("/api/users",)
+    # 只读但敏感：审计日志含操作人与操作详情，要求登录会话或服务令牌。
+    # GET 默认不设门禁（大屏数据匿名可读），这两个路径单独收紧。
+    READ_PROTECTED_PREFIXES = ("/api/audit", "/api/alerts/audit")
 
     def _authorize_write(request: Request) -> "tuple[bool, Optional[str], Optional[tuple]]":
         """写请求的身份判定：会话令牌 → 服务令牌 → （门禁关闭时）匿名放行。
@@ -550,6 +553,22 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             return True, normalize_operator(request.headers.get("x-operator")) or "web-ui", None
         return False, None, (401, "请先登录后再执行写操作")
 
+    def _authorize_read(request: Request) -> "tuple[bool, Optional[str], Optional[tuple]]":
+        """敏感只读接口的身份判定：有效会话（任意角色）→ 服务令牌 → 门禁关闭时放行。"""
+        auth: AuthService = getattr(app.state, "auth", None)
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer ") and auth is not None:
+            session = auth.session_from_header(authorization)
+            if session is None:
+                return False, None, (401, "登录会话无效或已过期，请重新登录")
+            return True, str(session.get("username") or ""), None
+        api_token = str(getattr(settings, "api_token", "") or "")
+        if api_token and request.headers.get("x-api-token", "") == api_token:
+            return True, normalize_operator(request.headers.get("x-operator")) or "api", None
+        if not getattr(settings, "auth_required", True):
+            return True, normalize_operator(request.headers.get("x-operator")) or "web-ui", None
+        return False, None, (401, "查看审计日志需要先登录")
+
     def _audit_denied(request: Request, action: str, detail: Dict[str, Any]) -> None:
         """被门禁拒绝的写请求也留痕（operator=anonymous，result=rejected）。
 
@@ -568,8 +587,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.middleware("http")
     async def state_change_guard(request: Request, call_next):
+        path = request.url.path
         if request.method in ("POST", "DELETE", "PUT", "PATCH"):
-            path = request.url.path
             origin = request.headers.get("origin", "")
             if origin and origin.rstrip("/") not in trusted_origins:
                 _audit_denied(request, "access.denied", {
@@ -598,6 +617,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                         (key, value) for key, value in request.scope["headers"]
                         if key != b"x-operator"
                     ] + [(b"x-operator", operator.encode("ascii"))]
+        elif request.method == "GET" and path.startswith(READ_PROTECTED_PREFIXES):
+            # 审计日志含操作人与详情：只读但敏感，匿名一律 401
+            allowed, _operator, failure = _authorize_read(request)
+            if not allowed:
+                status, detail = failure or (401, "查看审计日志需要先登录")
+                return JSONResponse({"detail": detail}, status_code=status)
         return await call_next(request)
 
     # ------------------------------------------------------------------ #

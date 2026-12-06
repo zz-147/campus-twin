@@ -130,6 +130,19 @@ class Settings:
     # 防抖：同一故障连续 N 轮采集异常才生成告警（1 = 关闭）。NC 会偶发单轮超时 /
     # Unreachable，不该每次都变成一条告警加一封通知；N=3 时真实故障约晚 10 秒告警。
     alert_confirm_rounds: int = 3
+    # 指标阈值告警（逗号分隔，格式 metric:threshold:severity；空 = 关闭）。
+    # 指标来自行为仿真（PT 不暴露计数器），默认阈值只在明确拥塞时触发。
+    metric_alert_rules: Tuple[str, ...] = (
+        "if_utilization_pct:85:warning",
+        "cpu_pct:70:warning",
+        "mem_pct:60:warning",
+    )
+    # 连续 N 轮超阈值才告警（与状态规则的 alert_confirm_rounds 独立）。
+    metric_alert_confirm_rounds: int = 3
+    # 抖动抑制：同一 dedup_key 在窗口内恢复达到 N 次后，新的复发告警只入库/展示、
+    # 不再发通知（避免“恢复-复发”循环刷屏）。0 = 关闭。
+    flap_suppress_window_seconds: float = 1800.0
+    flap_suppress_count: int = 3
     # 目标实体（设备/主机/链路）连续 N 轮不在采集结果里，它的 active 告警判定失效并清除；
     # 默认 12 轮 = 1 分钟。0 = 关闭（在 NC 里删掉设备后，旧告警会永远挂着）。
     orphan_confirm_rounds: int = 12
@@ -325,6 +338,19 @@ class Settings:
                 "AGENT_NETWORK_CHANGES", cls.agent_network_changes
             ),
             incident_severities=_env_list("INCIDENT_SEVERITIES", cls.incident_severities),
+            metric_alert_rules=_env_list("METRIC_ALERT_RULES", cls.metric_alert_rules),
+            metric_alert_confirm_rounds=int(
+                _env_float(
+                    "METRIC_ALERT_CONFIRM_ROUNDS",
+                    float(cls.metric_alert_confirm_rounds),
+                )
+            ),
+            flap_suppress_window_seconds=_env_float(
+                "FLAP_SUPPRESS_WINDOW_SECONDS", cls.flap_suppress_window_seconds
+            ),
+            flap_suppress_count=int(
+                _env_float("FLAP_SUPPRESS_COUNT", float(cls.flap_suppress_count))
+            ),
             incident_sla_minutes=int(
                 _env_float("INCIDENT_SLA_MINUTES", float(cls.incident_sla_minutes))
             ),

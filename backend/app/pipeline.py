@@ -46,6 +46,7 @@ from app.detection.rules import (
     DetectionOutcome,
     PendingCandidate,
 )
+from app.detection.metrics_rules import MetricThresholdDetector, parse_metric_rules
 from app.incidents import IncidentService
 from app.maintenance import MaintenanceService
 from app.models import (
@@ -151,9 +152,16 @@ class CollectorPipeline:
             )
         )
         self.detection_engine_name = getattr(self.detector, "name", "unknown")
+        # 指标阈值检测（数值型规则；与状态规则共用告警生命周期与通知链路）
+        self.metric_detector = MetricThresholdDetector(
+            parse_metric_rules(settings.metric_alert_rules),
+            confirm_rounds=settings.metric_alert_confirm_rounds,
+        )
         # 防抖候选 / 目标消失轮次：引擎自身无状态，这两份计数由 pipeline 持有、引擎每轮就地更新
         self._pending_confirm: Dict[str, PendingCandidate] = {}
         self._orphan_rounds: Dict[str, int] = {}
+        # 抖动抑制：dedup_key -> 最近窗口内的恢复时刻（滚动清理；重启后重新累积）
+        self._recent_clears: Dict[str, List[float]] = {}
         # 采集中断后恢复的宽限轮数：>0 时本轮新出现的告警候选要连续更多轮才放行
         self._grace_rounds_left = 0
 
@@ -344,7 +352,18 @@ class CollectorPipeline:
         self._round_prev_ok_at = self._prev_ok_at
         self._prev_ok_at = self._clock()
         baseline = self._state is None
+        # 指标先生成：阈值规则与状态规则在同一轮检测里一起评估（落库仍在下面统一做）
+        metrics = self._resolve_metrics(result)
         outcome = self._detect(result, baseline=baseline)
+        if self.metric_detector.enabled:
+            try:
+                metric_alerts, metric_cleared = self.metric_detector.evaluate(
+                    metrics, self.store.load_active_alerts()
+                )
+                outcome.alerts.extend(metric_alerts)
+                outcome.cleared.extend(metric_cleared)
+            except Exception:  # noqa: BLE001 - 指标规则失败不影响状态规则结果
+                logger.exception("指标阈值检测失败")
         if self._grace_rounds_left > 0:
             self._grace_rounds_left -= 1
 
@@ -365,7 +384,6 @@ class CollectorPipeline:
         except Exception:  # noqa: BLE001 - 场景检测失败不影响采集主链路
             logger.exception("新设备检测失败（scene_config 比对）")
 
-        metrics = self._resolve_metrics(result)
         self._last_metrics = metrics
 
         # 本轮 cleared 事件落库后的行（含 id/clear_reason/resolved_at），供恢复通知使用
@@ -374,6 +392,7 @@ class CollectorPipeline:
             self.store.save_snapshot(result)
             self.store.save_metrics(metrics)
             resolved_cleared = self._persist_detection(outcome)
+            self._note_recoveries(resolved_cleared)
             self._prune_counter += 1
             if self._prune_counter >= PRUNE_EVERY_N_POLLS:
                 self._prune_counter = 0
@@ -407,6 +426,13 @@ class CollectorPipeline:
         except Exception:  # noqa: BLE001 - 运维对账失败不影响采集与广播
             logger.exception("运维对账失败（维护窗口 / 故障单）")
 
+        # 告警依赖抑制：设备级故障在时，抑制其下挂主机 host_down 的衍生噪声。
+        suppressed_deps: Dict[str, str] = {}
+        try:
+            suppressed_deps = self._apply_dependency_suppression()
+        except Exception:  # noqa: BLE001 - 抑制计算失败不影响采集与广播
+            logger.exception("依赖抑制计算失败")
+
         if baseline and not self._baseline_logged:
             self._baseline_logged = True
             logger.info(
@@ -425,6 +451,9 @@ class CollectorPipeline:
                         # 维护中：告警照常入库与展示，只打上标注，前端据此置灰
                         data["maintenance"] = True
                         data["maintenance_window"] = suppressed_windows[alert.dedup_key]
+                    if alert.dedup_key in suppressed_deps:
+                        # 上游设备故障中：子告警打上抑制标注（列表可见、不算新噪声）
+                        data["suppressed_by"] = suppressed_deps[alert.dedup_key]
                     await self._safe_broadcast({"type": "alert", "data": data})
             # 恢复事件统一聚合成一条摘要（W3-C：11 条集中清除不再刷屏）
             cleared_summary = outcome.cleared_summary()
@@ -461,6 +490,21 @@ class CollectorPipeline:
                             suppressed_windows[alert.dedup_key],
                         )
                         continue
+                    if alert.dedup_key in suppressed_deps:
+                        logger.info(
+                            "告警 %s 被上游故障 %s 抑制，跳过通知",
+                            alert.dedup_key,
+                            suppressed_deps[alert.dedup_key],
+                        )
+                        continue
+                    if self._is_flapping(alert.dedup_key):
+                        logger.info(
+                            "告警 %s 近 %.0f 秒内已恢复 %d 次（抖动），跳过通知",
+                            alert.dedup_key,
+                            self.settings.flap_suppress_window_seconds,
+                            len(self._recent_clears.get(alert.dedup_key, [])),
+                        )
+                        continue
                     self.notify.enqueue(alert)
                 except Exception:  # noqa: BLE001 - 通知失败不能影响采集
                     logger.exception("Webhook 通知入队失败")
@@ -482,6 +526,63 @@ class CollectorPipeline:
             self.alerts_version += 1
         if outcome.alerts:
             logger.info("本轮产生 %d 条新告警", len(outcome.alerts))
+
+    def _note_recoveries(self, resolved_cleared: List[Dict[str, Any]]) -> None:
+        """记录本轮恢复的 dedup_key（抖动判定用），并清理窗口外的旧记录。"""
+        now = self._clock()
+        for row in resolved_cleared:
+            key = str(row.get("dedup_key") or "")
+            if key:
+                self._recent_clears.setdefault(key, []).append(now)
+        window = max(float(self.settings.flap_suppress_window_seconds), 0.0)
+        if window <= 0:
+            self._recent_clears.clear()
+            return
+        cutoff = now - window
+        for key in list(self._recent_clears):
+            times = [stamp for stamp in self._recent_clears[key] if stamp >= cutoff]
+            if times:
+                self._recent_clears[key] = times
+            else:
+                self._recent_clears.pop(key, None)
+
+    def _is_flapping(self, dedup_key: str) -> bool:
+        """该 dedup_key 是否在窗口内反复恢复（达到阈值即视为抖动，不再发通知）。"""
+        threshold = int(self.settings.flap_suppress_count)
+        if threshold <= 0 or not dedup_key:
+            return False
+        return len(self._recent_clears.get(dedup_key, [])) >= threshold
+
+    def _apply_dependency_suppression(self) -> Dict[str, str]:
+        """告警依赖抑制：设备级故障在时，抑制其下挂主机 host_down 的衍生噪声。
+
+        - 父级：active 的 ``device_unreachable`` / ``device_offline``（按 device_id 关联）；
+        - 子级：``host_down``（检测时 device_id 已指向接入设备）；
+        - 父级恢复后自动清空标记（映射里给 None）。
+
+        返回本轮被抑制的 ``{子 dedup_key: 父 dedup_key}``，供通知过滤与广播标注。
+        """
+        active = self.store.load_active_alerts()
+        parents: Dict[str, str] = {}
+        for alert in active:
+            if alert.alert_type in ("device_unreachable", "device_offline") and alert.device_id:
+                parents[alert.device_id] = alert.dedup_key
+        mapping: Dict[str, Optional[str]] = {}
+        suppressed: Dict[str, str] = {}
+        for alert in active:
+            if alert.alert_type != "host_down" or not alert.dedup_key:
+                continue
+            parent = parents.get(alert.device_id or "")
+            if parent and parent != alert.dedup_key:
+                mapping[alert.dedup_key] = parent
+                suppressed[alert.dedup_key] = parent
+            elif alert.suppressed_by:
+                mapping[alert.dedup_key] = None
+        changed = self.store.update_alert_suppressions(mapping)
+        if changed:
+            logger.info("依赖抑制：%d 条主机告警的抑制标记已更新", changed)
+            self.alerts_version += 1
+        return suppressed
 
     def _detect(self, result: CollectResult, baseline: bool) -> DetectionOutcome:
         """执行 W3 检测引擎；异常时降级为空结果（快照照常更新）。"""

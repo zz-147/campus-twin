@@ -177,7 +177,7 @@ class TestMigrationV3ToV4:
         assert rows[0]["silenced_at"] is None
         meta = store.stats()["meta"]
         assert meta.get("schema_version") == str(SCHEMA_VERSION)
-        assert SCHEMA_VERSION == 9
+        assert SCHEMA_VERSION == 10
 
         # v5 新增的三张运维表也一并建好（变更记录 / 故障单 / 维护窗口）
         stats = store.stats()
@@ -239,7 +239,7 @@ class TestMigrationV5ToV6:
 
 
 def test_schema_version_constant():
-    assert SCHEMA_VERSION == 9
+    assert SCHEMA_VERSION == 10
 
 
 class TestMigrationV6ToV7:

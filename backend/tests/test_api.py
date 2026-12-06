@@ -91,7 +91,9 @@ def test_simulator_mode_endpoints(tmp_path):
         rules = client.get("/api/detection/rules").json()
         rule_ids = {item["rule_id"] for item in rules["rules"]}
         assert {"host_down", "device_unreachable", "link_down", "health_issue"} <= rule_ids
-        assert rules["alert_states"] == {"active": 0, "cleared": 0, "info": 0, "total": 0}
+        assert rules["alert_states"] == {
+            "active": 0, "cleared": 0, "info": 0, "total": 0, "suppressed": 0,
+        }
         health = client.get("/api/health").json()
         assert health["detection"]["engine"] == "self-rules-v1"
         assert "host_down" in health["detection"]["rules"]

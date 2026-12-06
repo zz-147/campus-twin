@@ -120,6 +120,14 @@ RULE_CATALOG: List[Dict[str, Any]] = [
         "recovery": "一次性事件（state=info，无 active 生命周期）",
         "dedup_key": "device_online:<id> / link_up:<id>",
     },
+    {
+        "rule_id": "metric_high",
+        "source": "行为仿真指标（cpu_pct / mem_pct / if_utilization_pct）",
+        "trigger": "同一设备/端口连续 N 轮高于配置阈值（METRIC_ALERT_RULES）",
+        "severity": "warning",
+        "recovery": "指标回落到阈值以下（下一轮检测即恢复）",
+        "dedup_key": "metric_high:<device_id>:<metric>:<interface or ->",
+    },
 ]
 
 # 判断 collectionStatus 是否代表采集/凭证异常
