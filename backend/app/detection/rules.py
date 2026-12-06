@@ -1067,9 +1067,20 @@ class DetectionEngine:
 # 模块级小工具
 # --------------------------------------------------------------------------- #
 def _is_link_down(status: Optional[str]) -> bool:
-    if not status:
+    """linkStatus 是否代表 down。
+
+    Packet Tracer 的 physical-topology 用 ``1``/``0`` 表示 up/down
+    （2026-12-06 实测：shutdown 接口后 linkStatus 从 "1" 变 "0"）；
+    Cisco DNA Center 等控制器可能返回 up/down 字符串，两种都兼容。
+    """
+    if status is None:
         return False
-    return "down" in str(status).strip().lower()
+    text = str(status).strip().lower()
+    if not text:
+        return False  # 未知状态不能当成 down（避免误报）
+    if text in ("0", "down", "false", "disabled"):
+        return True
+    return "down" in text
 
 
 def _normalize_token(value: Any) -> Optional[str]:

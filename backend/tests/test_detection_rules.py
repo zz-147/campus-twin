@@ -168,6 +168,24 @@ class TestDeviceUnreachableRule:
 
 
 class TestLinkDownRule:
+    def test_pt_numeric_link_status_zero_counts_as_down(self):
+        """PT NC 的 physical-topology 用 "1"/"0" 表示 up/down（2026-12-06 实测）。
+
+        旧实现只认含 "down" 的字符串，导致 shutdown 接口后链路告警从未产生。
+        """
+        previous = make_result(
+            devices=[make_device("d1"), make_device("d2")],
+            links=[make_link("l1", status="1")],
+        )
+        current = make_result(
+            devices=[make_device("d1"), make_device("d2")],
+            links=[make_link("l1", status="0")],
+        )
+        outcome = evaluate(current, previous_result=previous)
+        assert len(outcome.alerts) == 1
+        assert outcome.alerts[0].alert_type == "link_down"
+        assert outcome.alerts[0].link_id == "l1"
+
     def test_link_status_change_creates_warning_alert(self):
         previous = make_result(
             devices=[make_device("d1"), make_device("d2")],
