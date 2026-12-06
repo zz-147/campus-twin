@@ -5437,3 +5437,66 @@ body.panel-dragging #scene-root canvas {
     grid-template-columns: 1fr;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* 审计日志页 */
+/* ------------------------------------------------------------------ */
+.audit-metrics {
+  margin-bottom: 12px;
+}
+
+/* 第四张卡放的是时间，用等宽字体且不要被卡片的最小字号放大 */
+.audit-metric-time {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.audit-mono {
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.audit-operator {
+  white-space: nowrap;
+}
+
+/* 窄窗口下筛选项多，允许换行（其它页的工具条项少，不动） */
+.audit-toolbar {
+  flex-wrap: wrap;
+}
+
+/* 工具条里的关键字输入框沿用 .page-filter 的外观 */
+.audit-search {
+  width: min(260px, 32vw);
+  color: var(--text);
+}
+
+.audit-search::placeholder {
+  color: var(--muted);
+}
+
+.audit-pager {
+  align-items: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.audit-detail {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 14px;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.audit-detail dt {
+  color: var(--muted);
+}
+
+.audit-detail dd {
+  margin: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+}

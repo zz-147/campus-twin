@@ -13,7 +13,7 @@
 
       <!-- DOM 覆盖层：状态栏 / 面板 / 提示。这一层默认不拦截鼠标事件，只有可交互元素才拦截 -->
       <div id="ui-layer">
-        <!-- 左侧导航：视图切换（数据大屏 / 拓扑管理 / 设备管理 / 告警中心 / 故障单 / 变更管理 / 巡检报告 / AI 运维） -->
+        <!-- 左侧导航：视图切换（数据大屏 / 拓扑管理 / 设备管理 / 告警中心 / 故障单 / 变更管理 / 巡检报告 / 审计日志 / AI 运维） -->
         <nav class="side-nav" id="side-nav" aria-label="主导航">
           <div class="nav-group">监控</div>
           <button type="button" class="nav-btn active" data-view="dashboard" id="nav-dashboard">
@@ -44,6 +44,10 @@
           <button type="button" class="nav-btn" data-view="inspection" id="nav-inspection">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4.5" width="14" height="16" rx="2"/><path d="M9 4.5V3h6v1.5"/><path d="M9 13.5l2.2 2.2L15.5 11"/></svg>
             <span>巡检报告</span>
+          </button>
+          <button type="button" class="nav-btn" data-view="audit" id="nav-audit">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 11.5h6M9 15h6M9 18.5h3.5"/></svg>
+            <span>审计日志</span>
           </button>
           <button type="button" class="nav-btn" data-view="ai" id="nav-ai">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 4.9L18.6 9.6l-4.9 1.7L12 16.2l-1.7-4.9L5.4 9.6l4.9-1.7z"/><path d="M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg>
@@ -480,6 +484,17 @@
           </div>
           <div class="page-body" id="inspection-body">
             <div class="table-empty">还没有巡检报告，点击右上角「立即巡检」生成</div>
+          </div>
+        </section>
+
+        <!-- 操作审计：所有写操作留痕（含被门禁拒绝的跨站 / 无令牌写请求），可筛选、导出 -->
+        <section class="page-view" id="view-audit" data-page="audit">
+          <div class="page-head">
+            <h2>审计日志</h2>
+            <span class="page-sub" id="audit-sub">—</span>
+          </div>
+          <div class="page-body" id="audit-body">
+            <div class="table-empty">正在加载审计日志…</div>
           </div>
         </section>
 

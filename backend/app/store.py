@@ -31,7 +31,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from app.collectors.base import CollectResult
 from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
@@ -216,6 +216,51 @@ CREATE INDEX IF NOT EXISTS idx_changes_created ON change_records(created_at DESC
 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, opened_at DESC);
 CREATE INDEX IF NOT EXISTS idx_incidents_dedup ON incidents(dedup_key);
 """
+
+
+def _like_pattern(text: str) -> str:
+    """关键字子串匹配用的 LIKE 模式；转义 LIKE 自己的通配符，用户输入的 % _ 按字面匹配。"""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return "%{}%".format(escaped)
+
+
+def _audit_where(
+    *,
+    action: Optional[str] = None,
+    operator: Optional[str] = None,
+    result: Optional[str] = None,
+    since: Optional[float] = None,
+    until: Optional[float] = None,
+    keyword: Optional[str] = None,
+    prefixes: Sequence[str] = (),
+) -> Tuple[str, List[Any]]:
+    """审计查询的 WHERE 子句与参数（列表、计数、筛选项共用，保证口径一致）。"""
+    clauses: List[str] = ["1=1"]
+    params: List[Any] = []
+    if action:
+        clauses.append("action=?")
+        params.append(str(action))
+    if prefixes:
+        clauses.append("({})".format(" OR ".join("action LIKE ?" for _ in prefixes)))
+        params.extend("{}.%".format(prefix) for prefix in prefixes)
+    if operator:
+        clauses.append("operator=?")
+        params.append(str(operator))
+    if result:
+        clauses.append("result=?")
+        params.append(str(result))
+    if since is not None:
+        clauses.append("created_at>=?")
+        params.append(float(since))
+    if until is not None:
+        clauses.append("created_at<=?")
+        params.append(float(until))
+    text = (keyword or "").strip()
+    if text:
+        pattern = _like_pattern(text)
+        clauses.append("(target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')")
+        params.extend([pattern, pattern])
+    return " WHERE " + " AND ".join(clauses), params
 
 
 def _unique_entities(entities: Sequence[Any], id_attr: str, fallback_attr: str) -> List[Any]:
@@ -855,23 +900,72 @@ class Store:
         action: Optional[str] = None,
         operator: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """审计列表（时间倒序，可按 action/operator 过滤）。"""
-        sql = (
-            "SELECT id, created_at, operator, action, target, detail, result "
-            "FROM audit_log WHERE 1=1"
+        """审计列表（时间倒序，可按 action/operator 过滤）。分页 / 更多筛选见 query_audit。"""
+        return self.query_audit(limit=limit, action=action, operator=operator)["items"]
+
+    def query_audit(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        *,
+        action: Optional[str] = None,
+        operator: Optional[str] = None,
+        result: Optional[str] = None,
+        since: Optional[float] = None,
+        until: Optional[float] = None,
+        keyword: Optional[str] = None,
+        prefixes: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """审计查询（时间倒序 + 分页）：``{"total": 符合条件的总数, "items": 本页记录}``。"""
+        where, params = _audit_where(
+            action=action, operator=operator, result=result, since=since, until=until,
+            keyword=keyword, prefixes=prefixes,
         )
-        params: List[Any] = []
-        if action:
-            sql += " AND action=?"
-            params.append(action)
-        if operator:
-            sql += " AND operator=?"
-            params.append(operator)
-        sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
-        params.append(max(1, min(int(limit), 1000)))
         with self._db() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
+            total = conn.execute("SELECT COUNT(*) FROM audit_log" + where, params).fetchone()[0]
+            rows = conn.execute(
+                "SELECT id, created_at, operator, action, target, detail, result FROM audit_log"
+                + where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                [*params, max(1, min(int(limit), 1000)), max(0, int(offset))],
+            ).fetchall()
+        return {"total": int(total), "items": [dict(row) for row in rows]}
+
+    def audit_facets(
+        self,
+        *,
+        since: Optional[float] = None,
+        until: Optional[float] = None,
+        keyword: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """筛选项的候选与计数。
+
+        只按时间 / 关键字收窄，不看动作、操作人、结果这几个筛选——这样下拉里显示的是
+        "放宽这一项后能有多少条"，切换筛选项时数字才有参照意义。
+        """
+        where, params = _audit_where(since=since, until=until, keyword=keyword)
+        with self._db() as conn:
+            actions = conn.execute(
+                "SELECT action, COUNT(*) AS n FROM audit_log" + where
+                + " GROUP BY action ORDER BY n DESC, action",
+                params,
+            ).fetchall()
+            operators = conn.execute(
+                "SELECT operator, COUNT(*) AS n FROM audit_log" + where
+                + " GROUP BY operator ORDER BY n DESC, operator",
+                params,
+            ).fetchall()
+            results = conn.execute(
+                "SELECT result, COUNT(*) AS n FROM audit_log" + where + " GROUP BY result",
+                params,
+            ).fetchall()
+            latest = conn.execute("SELECT MAX(created_at) FROM audit_log" + where, params).fetchone()
+        return {
+            "actions": [{"action": row["action"], "count": row["n"]} for row in actions],
+            "operators": [{"operator": row["operator"], "count": row["n"]} for row in operators],
+            "results": {str(row["result"] or ""): row["n"] for row in results},
+            "total": sum(int(row["n"]) for row in results),
+            "latest_at": latest[0] if latest is not None else None,
+        }
 
     # ------------------------------------------------------------------ #
     # 场景配置存储（W9）

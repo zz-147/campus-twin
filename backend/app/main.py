@@ -16,7 +16,8 @@
 - ``DELETE /api/alerts/{id}``         软删除已恢复告警（active 只能静默，不可删除）
 - ``POST /api/alerts/clear``          批量清空已恢复告警（scope=cleared|all_cleared）
 - ``POST /api/alerts/{id}/silence``   静默活跃告警；``POST /api/alerts/{id}/restore`` 撤销软删
-- ``GET  /api/audit``                 操作审计（operator/action/target/detail/time）
+- ``GET  /api/audit``                 操作审计（可筛选 / 分页；含被门禁拒绝的写请求）
+- ``GET  /api/audit/export.csv``      审计日志导出 CSV（筛选条件与列表一致）
 - ``POST /api/path-trace``           W10 路径追踪（NC flow-analysis，2 分钟缓存）
 - ``GET  /api/alerts/groups``         W10 告警根因分组 + 下游抑制（展示层）
 - ``POST /api/alerts/groups/{id}/ack`` 整组确认（审计）
@@ -47,7 +48,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
-from fastapi import Body, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Body,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -56,6 +67,17 @@ from app import __version__
 from app.ai_summary import SummaryClient
 from app.alert_groups import build_alert_groups
 from app.api_ops import router as ops_router
+from app.audit import (
+    ACTION_FAMILIES,
+    ACTION_LABELS,
+    OPERATOR_LABELS,
+    action_label,
+    families,
+    family_key,
+    family_prefixes,
+    operator_label,
+    result_label,
+)
 from app.collectors.simulator import SimulatorDriver
 from app.config import BACKEND_DIR, Settings
 from app.incidents import IncidentService
@@ -98,6 +120,12 @@ def normalize_operator(value: Optional[str]) -> str:
     """X-Operator 头规范化：默认 web-ui，最长 64 字符，用于审计。"""
     text = str(value or "").strip()
     return (text or "web-ui")[:64]
+
+
+# 审计"类型"筛选可选的族（Query 的 pattern 要在定义时给定，所以在这里拼好）
+_AUDIT_FAMILY_KEYS = "|".join(family["key"] for family in ACTION_FAMILIES)
+# 审计 CSV 一次最多导出的条数（分页取，避免一次把几万行读进内存）
+AUDIT_EXPORT_LIMIT = 5000
 
 
 class ConnectionManager:
@@ -464,11 +492,30 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     # ------------------------------------------------------------------ #
     trusted_origins = {o.rstrip("/") for o in settings.cors_origins if o.strip()}
 
+    def _audit_denied(request: Request, action: str, detail: Dict[str, Any]) -> None:
+        """被门禁拒绝的写请求也留痕（operator=anonymous，result=rejected）。
+
+        审计是安全上"谁试图做什么"的唯一记录；写审计本身失败不能影响拒绝响应。
+        """
+        store = getattr(app.state, "store", None)
+        if store is None:  # lifespan 还没跑（例如直接调用端点函数）
+            return
+        try:
+            store.add_audit(
+                "anonymous", action, "{} {}".format(request.method, request.url.path[:120]),
+                detail, result="rejected",
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("被拒请求的审计写入失败", exc_info=True)
+
     @app.middleware("http")
     async def state_change_guard(request: Request, call_next):
         if request.method in ("POST", "DELETE", "PUT", "PATCH"):
             origin = request.headers.get("origin", "")
             if origin and origin.rstrip("/") not in trusted_origins:
+                _audit_denied(request, "access.denied", {
+                    "origin": origin[:200], "reason": "origin_not_allowed",
+                })
                 return JSONResponse(
                     {"detail": "跨站请求被拒绝：来源 {} 不在白名单".format(origin or "未知")},
                     status_code=403,
@@ -477,6 +524,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             if token_required:
                 supplied = request.headers.get("x-api-token", "")
                 if supplied != settings.api_token:
+                    _audit_denied(request, "access.unauthorized", {
+                        "origin": origin[:200], "reason": "bad_api_token",
+                        # 只记有没有带令牌，不记令牌内容
+                        "token_present": bool(supplied),
+                    })
                     return JSONResponse({"detail": "缺少或错误的 X-API-Token"}, status_code=401)
         return await call_next(request)
 
@@ -764,12 +816,18 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return {"available": bool(service and service.latest), "report": service.latest if service else None}
 
     @app.post("/api/inspection/run", tags=["inspection"])
-    async def inspection_run() -> Dict[str, Any]:
+    async def inspection_run(raw_request: Request) -> Dict[str, Any]:
         """立即执行一次巡检：生成报告、落盘并投递通知（通知未开启时只落盘）。"""
         service: Optional[InspectionService] = getattr(app.state, "inspection", None)
         if service is None:
             raise HTTPException(status_code=503, detail="巡检服务未就绪")
         report = await service.run_once(trigger="manual")
+        # 手动巡检可能触发对外推送，属于人的操作：留痕
+        app.state.store.add_audit(
+            normalize_operator(raw_request.headers.get("x-operator")), "inspection.run", "inspection",
+            {"score": report.get("score"), "grade": report.get("grade"),
+             "unreachable_devices": (report.get("devices") or {}).get("unreachable")},
+        )
         return {"ok": True, "report": report}
 
     @app.get("/api/inspection/history", tags=["inspection"])
@@ -922,20 +980,101 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         logger.info("告警恢复 id=%s operator=%s", alert_id, operator)
         return {"restored": 1, "id": alert_id, "deleted_at": None}
 
+    def _audit_filters(
+        action: Optional[str] = Query(default=None, description="按 action 精确过滤，如 incident.ack"),
+        family: Optional[str] = Query(
+            default=None, pattern="^({})$".format(_AUDIT_FAMILY_KEYS),
+            description="按动作族过滤：" + " / ".join(family["key"] for family in ACTION_FAMILIES),
+        ),
+        operator: Optional[str] = Query(default=None, description="按操作人过滤"),
+        result: Optional[str] = Query(
+            default=None, pattern="^(ok|rejected)$", description="ok=成功，rejected=被拒",
+        ),
+        since: Optional[float] = Query(default=None, description="起始时间（epoch 秒，含）"),
+        until: Optional[float] = Query(default=None, description="结束时间（epoch 秒，含）"),
+        q: Optional[str] = Query(
+            default=None, min_length=1, max_length=100, description="对象 / 详情关键字（子串匹配）",
+        ),
+    ) -> Dict[str, Any]:
+        """审计列表与 CSV 导出共用的一组筛选参数（FastAPI 依赖）。"""
+        return {
+            "action": action, "operator": operator, "result": result,
+            "since": since, "until": until, "keyword": q,
+            "prefixes": family_prefixes(family),
+        }
+
     @app.get("/api/audit", tags=["audit"])
     @app.get("/api/alerts/audit", tags=["audit"], include_in_schema=False)
     def list_audit(
+        filters: Dict[str, Any] = Depends(_audit_filters),
         limit: int = Query(default=100, ge=1, le=1000),
-        action: Optional[str] = Query(default=None, description="按 action 过滤"),
-        operator: Optional[str] = Query(default=None, description="按 operator 过滤"),
+        offset: int = Query(default=0, ge=0),
     ) -> Dict[str, Any]:
-        """操作审计列表（所有告警管理/场景写操作，时间倒序）。"""
-        items = app.state.store.load_audit(
-            limit=limit, action=action, operator=operator
+        """操作审计（时间倒序，可筛选、分页）。
+
+        所有写操作都留痕：告警管理、场景与拓扑、故障单、变更、维护窗口、通知配置与
+        测试通知、手动巡检，以及被门禁拒绝的跨站 / 无令牌写请求（anonymous / rejected）。
+        ``facets`` 只按时间和关键字收窄，用来给筛选下拉提供候选与计数。
+        """
+        store = app.state.store
+        page = store.query_audit(limit=limit, offset=offset, **filters)
+        facets = store.audit_facets(
+            since=filters["since"], until=filters["until"], keyword=filters["keyword"],
         )
-        for item in items:
-            item["created_at_iso"] = iso_time(item.get("created_at"))
-        return {"count": len(items), "items": items}
+        # 每个动作属于哪一族：前端按族汇总下拉里的计数
+        facets["actions"] = [
+            {**row, "family": family_key(row.get("action"))} for row in facets["actions"]
+        ]
+        items = []
+        for row in page["items"]:
+            items.append({
+                **row,
+                "created_at_iso": iso_time(row.get("created_at")),
+                "action_label": action_label(row.get("action")),
+                "family": family_key(row.get("action")),
+                "operator_label": operator_label(row.get("operator")),
+                "result_label": result_label(row.get("result")),
+            })
+        return {
+            "count": len(items),
+            "total": page["total"],
+            "offset": offset,
+            "limit": limit,
+            "items": items,
+            "facets": {**facets, "latest_at_iso": iso_time(facets.get("latest_at"))},
+            "families": families(),
+            "labels": {"actions": ACTION_LABELS, "operators": OPERATOR_LABELS},
+        }
+
+    @app.get("/api/audit/export.csv", tags=["audit"])
+    def export_audit_csv(filters: Dict[str, Any] = Depends(_audit_filters)) -> Response:
+        """审计日志导出 CSV（带 BOM，Excel 直接打开中文不乱码；筛选条件与列表一致）。"""
+        store = app.state.store
+        family_labels = {family["key"]: family["label"] for family in ACTION_FAMILIES}
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["id", "时间", "操作人", "动作", "类型", "对象", "结果", "详情"])
+        for offset in range(0, AUDIT_EXPORT_LIMIT, 1000):
+            page = store.query_audit(limit=1000, offset=offset, **filters)["items"]
+            for row in page:
+                key = family_key(row.get("action")) or ""
+                writer.writerow([
+                    row.get("id"),
+                    iso_time(row.get("created_at")) or "-",
+                    operator_label(row.get("operator")),
+                    action_label(row.get("action")),
+                    family_labels.get(key, "-"),
+                    (row.get("target") or "").replace("\n", " "),
+                    result_label(row.get("result")),
+                    (row.get("detail") or "").replace("\r", "").replace("\n", " ")[:500],
+                ])
+            if len(page) < 1000:
+                break
+        return Response(
+            content="\ufeff" + buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="audit.csv"'},
+        )
 
     @app.get("/api/detection/rules", tags=["meta"])
     def detection_rules() -> Dict[str, Any]:
@@ -1343,6 +1482,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/notify/test", tags=["notify"])
     async def notify_test(
+        raw_request: Request,
         request: Optional[NotifyTestRequest] = Body(default=None),
     ) -> Dict[str, Any]:
         """立即发送一条测试 Webhook 消息（可选 kind=test|recovery）。"""
@@ -1355,6 +1495,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 )
         result = await app.state.notify.send_test(kind)
         result["status"] = app.state.notify.status()
+        # 往外部群发消息是对外动作：留痕，发送结果如实记
+        app.state.store.add_audit(
+            normalize_operator(raw_request.headers.get("x-operator")), "notify.test", "notification",
+            {"kind": kind, "sent": bool(result.get("sent"))},
+            result="ok" if result.get("sent") else "rejected",
+        )
         return result
 
     # ------------------------------------------------------------------ #

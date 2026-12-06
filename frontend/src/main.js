@@ -33,6 +33,7 @@ import { PageViews } from './ui/pageViews.js';
 import { OpsViews } from './ui/opsViews.js';
 import { TopologyDesigner } from './ui/topologyDesigner.js';
 import { AiPanel } from './ui/aiPanel.js';
+import { AuditView } from './ui/auditView.js';
 import { NewDevicesBanner } from './ui/newDevices.js';
 import { PathPanel } from './ui/pathPanel.js';
 import { ObservabilityPanel } from './ui/observability.js';
@@ -69,6 +70,7 @@ let obsPanel = null;
 let notifySettings = null;
 let pageViews = null;
 let opsViews = null;
+let auditView = null;
 let topologyDesigner = null;
 let designConfigDevice = null;
 let designAiActionId = null;
@@ -131,6 +133,11 @@ function boot() {
       );
       return device?.hostname || resolveDeviceName(deviceId);
     },
+  });
+  // 审计日志整页：所有写操作留痕（含被门禁拒绝的请求），可筛选 / 分页 / 导出
+  auditView = new AuditView(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
   });
   setView('dashboard');
   // W16：通知设置对话框（懒创建 DOM；配置接口 404 时优雅降级）
@@ -637,6 +644,7 @@ function setView(name) {
   if (view === 'inspection') pageViews?.refreshInspection(admin);
   if (view === 'changes') opsViews?.refreshChanges();
   if (view === 'incidents') opsViews?.refreshIncidents();
+  if (view === 'audit') auditView?.refresh();
 }
 
 async function handleInspection(fromPage = false) {

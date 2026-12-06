@@ -1,15 +1,27 @@
 # -*- coding: utf-8 -*-
-"""W9-3 审计接口 + schema v3→v4 迁移测试（离线）。"""
+"""W9-3 审计接口 + schema v3→v4 迁移测试（离线）。
+
+另含：审计日志页用到的筛选 / 分页 / 导出，被门禁拒绝的写请求留痕，
+手动巡检与测试通知留痕，以及"动作名字面量都已登记"的源码检查。
+"""
 from __future__ import annotations
 
+import csv
+import dataclasses
+import io
+import json
+import re
 import sqlite3
 from pathlib import Path
+from typing import Any, Dict, List
 
 from fastapi.testclient import TestClient
 
+from app import audit as audit_module
 from app.config import Settings
 from app.main import create_app
 from app.models import Alert
+from app.pipeline import iso_time
 from app.scene import SceneService
 from app.store import SCHEMA_VERSION, Store
 
@@ -234,3 +246,187 @@ def test_last_snapshot_at_is_none_on_fresh_database(tmp_path):
     store = Store(str(tmp_path / "fresh.db"))
     store.init_db()
     assert store.last_snapshot_at() is None
+
+
+# --------------------------------------------------------------------------- #
+# 审计日志页：筛选 / 分页 / 导出 / 被拒请求留痕
+# --------------------------------------------------------------------------- #
+AUDIT_BASE = 1_793_340_000.0
+# (相对 AUDIT_BASE 的秒数, operator, action, target, detail, result)
+AUDIT_SEED = [
+    (0, "web-ui", "incident.ack", "incident:1", {"note": "去看机房"}, "ok"),
+    (60, "web-ui", "incident.resolve", "incident:1", {"note": "换了网线 100%_ok"}, "ok"),
+    (120, "agent", "change.apply", "nc:network-wide-setting", {"ntp": "203.0.113.123"}, "rejected"),
+    (180, "system", "incident.open", "incident:2", {"title": "主机离线"}, "ok"),
+    (240, "web-ui", "scene.building.add", "scene", {"name": "审计楼"}, "ok"),
+    (300, "anonymous", "access.denied", "POST /api/scene/reset",
+     {"origin": "https://evil.example", "reason": "origin_not_allowed"}, "rejected"),
+]
+
+
+def _seed_audit(app: Any) -> None:
+    """写一批时间确定的审计记录（直接写库，测试里不用等时间过去）。"""
+    conn = sqlite3.connect(app.state.store.db_path)
+    for offset, operator, action, target, detail, result in AUDIT_SEED:
+        conn.execute(
+            "INSERT INTO audit_log(created_at, operator, action, target, detail, result) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            (AUDIT_BASE + offset, operator, action, target,
+             json.dumps(detail, ensure_ascii=False, sort_keys=True), result),
+        )
+    conn.commit()
+    conn.close()
+
+
+def _actions(listing: Dict[str, Any]) -> List[str]:
+    return [row["action"] for row in listing["items"]]
+
+
+class TestAuditQuery:
+    def test_filters_pagination_and_facets(self, tmp_path):
+        app = create_app(make_settings(tmp_path))
+        with TestClient(app) as client:
+            _seed_audit(app)
+
+            # 时间倒序 + 分页：total 是符合条件的总数，不是本页条数
+            first = client.get("/api/audit", params={"limit": 2}).json()
+            assert first["total"] == len(AUDIT_SEED)
+            assert _actions(first) == ["access.denied", "scene.building.add"]
+            assert first["items"][0]["operator_label"] == "匿名请求"
+            assert first["items"][0]["result_label"] == "被拒"
+            assert first["items"][0]["created_at_iso"] == iso_time(AUDIT_BASE + 300)
+            assert _actions(client.get("/api/audit", params={"limit": 2, "offset": 2}).json()) == [
+                "incident.open", "change.apply",
+            ]
+            assert client.get("/api/audit", params={"offset": 99}).json()["items"] == []
+
+            # 动作族
+            family = client.get("/api/audit", params={"family": "incident"}).json()
+            assert _actions(family) == ["incident.open", "incident.resolve", "incident.ack"]
+            assert {row["family"] for row in family["items"]} == {"incident"}
+            assert [item["key"] for item in family["families"]] == [
+                "alert", "incident", "change", "maintenance", "scene", "notify", "access",
+            ]
+
+            # 操作人 + 结果
+            ok_web = client.get("/api/audit", params={"operator": "web-ui", "result": "ok"}).json()
+            assert _actions(ok_web) == ["scene.building.add", "incident.resolve", "incident.ack"]
+
+            # 时间范围（两端都含）
+            timed = client.get(
+                "/api/audit", params={"since": AUDIT_BASE + 60, "until": AUDIT_BASE + 180}
+            ).json()
+            assert _actions(timed) == ["incident.open", "change.apply", "incident.resolve"]
+
+            # 关键字：对象 / 详情子串匹配；% 和 _ 按字面匹配，不当通配符
+            assert _actions(client.get("/api/audit", params={"q": "100%_ok"}).json()) == [
+                "incident.resolve",
+            ]
+            assert _actions(client.get("/api/audit", params={"q": "evil.example"}).json()) == [
+                "access.denied",
+            ]
+            assert client.get("/api/audit", params={"q": "___"}).json()["items"] == []
+
+            # facets 只按时间 / 关键字收窄，不受动作 / 操作人 / 结果筛选影响
+            narrow = client.get("/api/audit", params={"operator": "system"}).json()
+            assert narrow["total"] == 1
+            assert narrow["facets"]["total"] == len(AUDIT_SEED)
+            assert narrow["facets"]["results"] == {"ok": 4, "rejected": 2}
+            # 条数多的在前，一样多的按名字排
+            assert [row["operator"] for row in narrow["facets"]["operators"]] == [
+                "web-ui", "agent", "anonymous", "system",
+            ]
+            assert narrow["facets"]["latest_at_iso"] == iso_time(AUDIT_BASE + 300)
+            assert narrow["labels"]["actions"]["incident.ack"] == "认领故障单"
+            assert narrow["labels"]["operators"]["agent"] == "AI 助手"
+
+            # 非法的族 / 结果 → 422（而不是悄悄当成"全部"）
+            assert client.get("/api/audit", params={"family": "nope"}).status_code == 422
+            assert client.get("/api/audit", params={"result": "maybe"}).status_code == 422
+
+    def test_csv_export_follows_filters(self, tmp_path):
+        app = create_app(make_settings(tmp_path))
+        with TestClient(app) as client:
+            _seed_audit(app)
+            response = client.get("/api/audit/export.csv", params={"family": "incident"})
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/csv")
+            assert response.headers["content-disposition"] == 'attachment; filename="audit.csv"'
+            text = response.text
+            assert text.startswith("﻿")  # BOM：Excel 直接打开中文不乱码
+            rows = list(csv.reader(io.StringIO(text[1:])))
+            assert rows[0] == ["id", "时间", "操作人", "动作", "类型", "对象", "结果", "详情"]
+            assert [row[3] for row in rows[1:]] == ["自动建故障单", "标记故障单已解决", "认领故障单"]
+            assert {row[4] for row in rows[1:]} == {"故障单"}
+            assert rows[2][7] == '{"note": "换了网线 100%_ok"}'
+
+
+class TestDeniedWritesAreAudited:
+    def test_cross_origin_write_is_rejected_and_audited(self, tmp_path):
+        app = create_app(make_settings(tmp_path))
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/scene/buildings", json={"name": "被拒的楼"}, headers={"Origin": "https://evil.example"}
+            )
+            assert response.status_code == 403
+            rows = client.get("/api/audit", params={"family": "access"}).json()["items"]
+            assert len(rows) == 1
+            assert rows[0]["action"] == "access.denied"
+            assert rows[0]["action_label"] == "跨站写请求被拒绝"
+            assert rows[0]["operator"] == "anonymous"
+            assert rows[0]["result"] == "rejected"
+            assert rows[0]["target"] == "POST /api/scene/buildings"
+            assert json.loads(rows[0]["detail"]) == {
+                "origin": "https://evil.example", "reason": "origin_not_allowed",
+            }
+
+    def test_bad_api_token_is_audited_without_leaking_the_token(self, tmp_path):
+        app = create_app(dataclasses.replace(make_settings(tmp_path), api_token="s3cret-token"))
+        with TestClient(app) as client:
+            assert client.post(
+                "/api/scene/buildings", json={"name": "x"}, headers={"X-API-Token": "wrong"}
+            ).status_code == 401
+            assert client.post("/api/scene/buildings", json={"name": "x"}).status_code == 401
+            listing = client.get("/api/audit", params={"family": "access"}).json()
+            assert _actions(listing) == ["access.unauthorized", "access.unauthorized"]
+            details = [json.loads(row["detail"]) for row in listing["items"]]
+            # 新的在前：第二次请求没带令牌，第一次带的是错令牌
+            assert [detail["token_present"] for detail in details] == [False, True]
+            dumped = json.dumps(listing, ensure_ascii=False)
+            assert "s3cret-token" not in dumped and "wrong" not in dumped
+            # 令牌正确的请求正常通过，不产生拒绝记录
+            ok = client.post(
+                "/api/scene/buildings", json={"name": "正常的楼"}, headers={"X-API-Token": "s3cret-token"}
+            )
+            assert ok.status_code == 200
+            assert client.get("/api/audit", params={"family": "access"}).json()["total"] == 2
+
+
+class TestOperatorActionsAreAudited:
+    def test_manual_inspection_and_test_notification_are_audited(self, tmp_path):
+        settings = dataclasses.replace(make_settings(tmp_path), inspection_ai_summary=False)
+        app = create_app(settings)
+        with TestClient(app) as client:
+            assert client.post("/api/inspection/run", headers={"X-Operator": "zsj"}).status_code == 200
+            sent = client.post("/api/notify/test", headers={"X-Operator": "zsj"}).json().get("sent")
+            listing = client.get("/api/audit", params={"family": "notify"}).json()
+            assert _actions(listing) == ["notify.test", "inspection.run"]
+            assert {row["operator"] for row in listing["items"]} == {"zsj"}
+            # 测试通知的发送结果如实记：没发出去就是 rejected
+            assert json.loads(listing["items"][0]["detail"]) == {"kind": "test", "sent": bool(sent)}
+            assert listing["items"][0]["result"] == ("ok" if sent else "rejected")
+            assert "score" in json.loads(listing["items"][1]["detail"])
+
+
+def test_every_action_literal_in_source_has_a_label():
+    """新增写操作时忘了登记动作名，这里会先红：扫 app/ 下所有 "族.动作" 形式的字面量。"""
+    root = Path(__file__).resolve().parents[1] / "app"
+    pattern = re.compile(
+        r"\"((?:alert|incident|change|maintenance|scene|topology|notify|inspection|access)"
+        r"\.[a-z_]+(?:\.[a-z_]+)*)\""
+    )
+    found: set = set()
+    for path in root.rglob("*.py"):
+        found.update(pattern.findall(path.read_text(encoding="utf-8")))
+    missing = sorted(found - set(audit_module.ACTION_LABELS))
+    assert not missing, "这些 action 没有登记中文动作名：{}".format(missing)

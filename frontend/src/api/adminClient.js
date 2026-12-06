@@ -107,8 +107,17 @@ export class AdminClient {
     });
   }
 
-  fetchAudit(limit = 20) {
-    return this._request(`/api/audit?limit=${encodeURIComponent(limit)}`);
+  /**
+   * 审计日志（时间倒序）。params 可选：limit / offset / family / operator / result /
+   * since / until / q / action；空值不会拼进查询串。返回 {total, items, facets, families, labels}。
+   */
+  fetchAudit(params = {}) {
+    const query = new URLSearchParams();
+    Object.entries(params || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, value);
+    });
+    const search = query.toString();
+    return this._request(`/api/audit${search ? `?${search}` : ''}`);
   }
 
   // ---- 场景配置管理 ----
