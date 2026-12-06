@@ -40,6 +40,9 @@ logger = logging.getLogger("campus_twin.store")
 
 SCHEMA_VERSION = 9
 
+# meta 表里属于密钥、不能出现在任何诊断输出中的键（stats() 会经 /api/health 暴露）。
+SENSITIVE_META_KEYS = frozenset({"auth_secret"})
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS device_snapshots (
     device_id   TEXT PRIMARY KEY,
@@ -1855,9 +1858,12 @@ class Store:
                 "AS open_incidents, "
                 "(SELECT COUNT(*) FROM change_records) AS changes"
             ).fetchone()
+            # auth_secret 是会话签名密钥：stats() 会经由无鉴权的 /api/health 返回，
+            # 一旦泄露即可伪造任意用户（含 admin）的会话，因此在这里统一过滤。
             meta = {
                 item["key"]: item["value"]
                 for item in conn.execute("SELECT key, value FROM meta").fetchall()
+                if item["key"] not in SENSITIVE_META_KEYS
             }
         return {
             "db_path": self.db_path,

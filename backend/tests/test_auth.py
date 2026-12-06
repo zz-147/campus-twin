@@ -63,6 +63,18 @@ def audit_rows(client: TestClient, action: str = None) -> list:
     return client.get("/api/audit", params=params).json()["items"]
 
 
+def test_health_does_not_leak_session_secret(tmp_path: Path):
+    """回归：/api/health 无鉴权，不能把 meta 里的会话签名密钥带出去。
+
+    拿到 auth_secret 即可伪造任意用户（含 admin）的 HMAC 会话。
+    """
+    for client in make_app(tmp_path):
+        response = client.get("/api/health")
+        assert response.status_code == 200
+        assert "auth_secret" not in response.text
+        assert "auth_secret" not in response.json()["db"]["meta"]
+
+
 # --------------------------------------------------------------------------- #
 # 纯函数：口令哈希 / 令牌
 # --------------------------------------------------------------------------- #

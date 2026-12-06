@@ -184,7 +184,9 @@ def _run_phase(phase: str, workdir: Path) -> Dict[str, Any]:
     return result
 
 
-def run_all(workdir: Optional[Path] = None) -> Dict[str, Any]:
+def run_all(
+    workdir: Optional[Path] = None, report_path: Optional[Path] = None
+) -> Dict[str, Any]:
     started = time.perf_counter()
     own_workdir = workdir is None
     workdir = Path(workdir) if workdir else Path(tempfile.mkdtemp(prefix="recovery-demo-", dir=str(ROOT / "data")))
@@ -215,9 +217,12 @@ def run_all(workdir: Optional[Path] = None) -> Dict[str, Any]:
         },
         "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
     }
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    report["report_path"] = str(REPORT_PATH)
+    # 报告默认写到仓库内固定位置（演示产物）；测试传 report_path 落到 tmp_path，
+    # 避免单测改动源码目录里的文件。
+    target = Path(report_path) if report_path else REPORT_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    report["report_path"] = str(target)
     if own_workdir:
         shutil.rmtree(workdir, ignore_errors=True)
     return report
@@ -231,10 +236,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     workdir = Path(args.workdir) if args.workdir else None
     if args.phase == "all":
-        report = run_all(workdir)
-        target = Path(args.report) if args.report else REPORT_PATH
-        if target != REPORT_PATH:
-            target.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        report = run_all(
+            workdir, report_path=Path(args.report) if args.report else None
+        )
         print("=" * 72)
         print("W15-P1 断点恢复演示")
         print("  场景：interrupt 暂停 → 进程重启 → SqliteSaver 恢复 → 确认执行")

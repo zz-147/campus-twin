@@ -155,9 +155,8 @@ def run_evaluation(
 
     started = time.perf_counter()
     settings.ensure_dirs()
-    temp_root = Path(
-        tempfile.mkdtemp(prefix="agent-eval-", dir=str(settings.db_path.parent))
-    )
+    # 评测临时目录放系统 temp：不写进运行数据目录（测试环境可能只读）。
+    temp_root = Path(tempfile.mkdtemp(prefix="agent-eval-"))
     results: List[Dict[str, Any]] = []
     for index, scenario in enumerate(scenarios, start=1):
         scenario_id = str(scenario.get("id") or "scenario-%02d" % index)

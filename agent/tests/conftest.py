@@ -64,6 +64,24 @@ def _isolate_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "mock")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_agent_data_dir(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """把 AgentSettings 的数据目录默认值重定向到本用例 tmp 目录。
+
+    多数用例用 ``from_env(env={...})`` 显式传配置（完全不读进程环境），
+    因此必须在调用点补默认值，避免单测写到仓库内的 agent/data/。
+    """
+    original = AgentSettings.from_env.__func__
+
+    def _patched(cls: Any, env: Any = None) -> AgentSettings:
+        source = dict(os.environ) if env is None else dict(env)
+        source.setdefault("AGENT_DB_PATH", str(tmp_path / "agent.db"))
+        source.setdefault("AGENT_GRAPH_DB_PATH", str(tmp_path / "graph.db"))
+        return original(cls, source)
+
+    monkeypatch.setattr(AgentSettings, "from_env", classmethod(_patched))
+
+
 @pytest.fixture()
 def settings() -> AgentSettings:
     return AgentSettings.from_env(env=dict(MOCK_ENV))

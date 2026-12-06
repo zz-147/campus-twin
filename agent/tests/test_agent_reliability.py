@@ -11,7 +11,7 @@ from app.agent.conversations import ConversationStore
 from app.agent.eval.fixture_data import build_scenario_snapshot
 from app.agent.graph.graph import LangGraphEngine
 from app.agent.providers.mock import MockProvider
-from app.agent.recovery_demo import REPORT_PATH, run_all
+from app.agent.recovery_demo import run_all
 from app.agent.tools import OpsToolkit
 from app.config import AgentSettings
 
@@ -84,7 +84,8 @@ def test_hitl_confirm_executes_after_resume(
 
 def test_recovery_demo_runs_offline(tmp_path: Path) -> None:
     workdir = tmp_path / "recovery-demo"
-    report = run_all(workdir)
+    report_path = tmp_path / "recovery_report.json"
+    report = run_all(workdir, report_path=report_path)
     assert report["process_restarted"] is True
     checks = report["checks"]
     assert checks["paused_before_restart"] is True
@@ -93,4 +94,4 @@ def test_recovery_demo_runs_offline(tmp_path: Path) -> None:
     assert checks["executed"] is True
     assert checks["start_process_pid"] != checks["new_process_pid"]
     assert Path(report["report_path"]).exists()
-    assert REPORT_PATH.exists()
+    assert Path(report["report_path"]) == report_path
