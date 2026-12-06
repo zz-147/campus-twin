@@ -38,7 +38,7 @@ from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
 
 logger = logging.getLogger("campus_twin.store")
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS device_snapshots (
@@ -177,6 +177,8 @@ CREATE TABLE IF NOT EXISTS incidents (
     alert_type       TEXT,
     device_id        TEXT,
     opened_at        REAL NOT NULL,
+    -- SLA / 超时升级的计时起点：建单时等于 opened_at，平台采不到数据的时段整体后移
+    clock_at         REAL,
     acknowledged_at  REAL,
     resolved_at      REAL,
     closed_at        REAL,
@@ -344,6 +346,15 @@ class Store:
 
         # v4 -> v5：变更记录 / 故障单 / 维护窗口三张表由 SCHEMA_SQL 的
         # CREATE TABLE IF NOT EXISTS 建好；告警的维护窗口抑制是读取时动态计算的，不加列。
+
+        # v5 -> v6：故障单增加计时起点 clock_at（SLA / 升级从建单时刻起算，
+        # 平台采不到数据的时段顺延）。存量故障单的计时起点就是它们的建单时刻。
+        incident_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(incidents)").fetchall()
+        }
+        if "clock_at" not in incident_columns:
+            conn.execute("ALTER TABLE incidents ADD COLUMN clock_at REAL")
+        conn.execute("UPDATE incidents SET clock_at=opened_at WHERE clock_at IS NULL")
 
     def _backfill_metric_speed(self, conn: sqlite3.Connection) -> None:
         """迁移回填：用最近拓扑快照为历史指标补 speed_bps，并钳制越界旧值。
@@ -542,6 +553,23 @@ class Store:
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (str(result.hosts_observed_at),),
                 )
+
+    def last_snapshot_at(self) -> Optional[float]:
+        """最近一次成功入库的时刻（``meta.last_snapshot_at``）；还没有记录时返回 None。
+
+        平台重启后用它判断"上一轮采集是多久以前"，故障单的 SLA / 升级计时据此跳过
+        没有采集到数据的时段。
+        """
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key='last_snapshot_at'"
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return float(row["value"])
+        except (TypeError, ValueError):
+            return None
 
     def load_latest_devices(self) -> List[Dict[str, Any]]:
         with self._db() as conn:
@@ -1233,10 +1261,11 @@ class Store:
     # ------------------------------------------------------------------ #
     def create_incident(self, item: Dict[str, Any]) -> int:
         """新建故障单并返回 id；``timeline`` 为事件列表（JSON 落库）。"""
+        opened_at = float(item.get("opened_at") or time.time())
         with self._db() as conn:
             cursor = conn.execute(
                 "INSERT INTO incidents(dedup_key, title, severity, status, alert_type, device_id, "
-                "opened_at, sla_minutes, timeline) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "opened_at, clock_at, sla_minutes, timeline) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     item.get("dedup_key"),
                     str(item.get("title") or "")[:200],
@@ -1244,7 +1273,8 @@ class Store:
                     str(item.get("status") or "open"),
                     item.get("alert_type"),
                     item.get("device_id"),
-                    float(item.get("opened_at") or time.time()),
+                    opened_at,
+                    float(item.get("clock_at") or opened_at),
                     item.get("sla_minutes"),
                     _json_text(item.get("timeline") or []),
                 ),
@@ -1254,7 +1284,7 @@ class Store:
     def update_incident(self, incident_id: int, **fields: Any) -> Optional[Dict[str, Any]]:
         """更新故障单（timeline 传完整列表）。"""
         allowed = (
-            "status", "acknowledged_at", "resolved_at", "closed_at", "assignee",
+            "status", "acknowledged_at", "resolved_at", "closed_at", "assignee", "clock_at",
             "escalation_level", "escalated_at", "sla_breached_at", "resolution", "timeline",
         )
         updates = {key: value for key, value in fields.items() if key in allowed}

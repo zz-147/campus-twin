@@ -165,7 +165,7 @@ class TestMigrationV3ToV4:
         assert rows[0]["silenced_at"] is None
         meta = store.stats()["meta"]
         assert meta.get("schema_version") == str(SCHEMA_VERSION)
-        assert SCHEMA_VERSION == 5
+        assert SCHEMA_VERSION == 6
 
         # v5 新增的三张运维表也一并建好（变更记录 / 故障单 / 维护窗口）
         stats = store.stats()
@@ -188,5 +188,49 @@ class TestMigrationV3ToV4:
         assert len(store.load_audit()) == 1
 
 
+class TestMigrationV5ToV6:
+    def test_v5_to_v6_backfills_incident_clock_from_opened_at(self, tmp_path):
+        """v5 形态的库：故障单表没有 clock_at 列，且有一张未结的单。"""
+        db_path = str(tmp_path / "v5.db")
+        conn = sqlite3.connect(db_path)
+        conn.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO meta(key, value) VALUES('schema_version', '5');
+            INSERT INTO meta(key, value) VALUES('last_snapshot_at', '1793340000');
+            CREATE TABLE incidents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dedup_key TEXT, title TEXT NOT NULL, severity TEXT NOT NULL,
+                status TEXT NOT NULL, alert_type TEXT, device_id TEXT,
+                opened_at REAL NOT NULL, acknowledged_at REAL, resolved_at REAL,
+                closed_at REAL, assignee TEXT, sla_minutes INTEGER,
+                escalation_level INTEGER NOT NULL DEFAULT 0, escalated_at REAL,
+                sla_breached_at REAL, resolution TEXT, timeline TEXT NOT NULL
+            );
+            INSERT INTO incidents(dedup_key, title, severity, status, opened_at, sla_minutes, timeline)
+            VALUES('host_down:old', '旧故障单', 'critical', 'open', 1793340000.0, 60, '[]');
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        store = Store(db_path)
+        store.init_db()
+        row = store.load_incidents()[0]
+        # 计时起点回填为建单时刻：存量故障单升级后不会被追溯判超时
+        assert row["clock_at"] == 1793340000.0 == row["opened_at"]
+        assert row["status"] == "open"
+        assert store.stats()["meta"].get("schema_version") == "6"
+        # 最近一次入库时刻能读出来（给重启后判断采集中断用）
+        assert store.last_snapshot_at() == 1793340000.0
+        assert store.update_incident(row["id"], clock_at=1793340060.0)["clock_at"] == 1793340060.0
+
+
 def test_schema_version_constant():
-    assert SCHEMA_VERSION == 5
+    assert SCHEMA_VERSION == 6
+
+
+def test_last_snapshot_at_is_none_on_fresh_database(tmp_path):
+    store = Store(str(tmp_path / "fresh.db"))
+    store.init_db()
+    assert store.last_snapshot_at() is None

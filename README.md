@@ -224,7 +224,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 |---|---|---|
 | 变更闭环 | 预检 → 经 NC 北向 API 下发 → 回读 NC 保存值逐字段核对 → 不一致自动回滚（回滚同样回读验证）；每次变更落 `change_records`（含变更前值）并写审计，可按记录一键回滚 | 左侧导航「变更管理」；`/api/changes` |
 | 设备纳管 | 带凭据把设备加入 NC 管理，同样留痕 | 「变更管理」页；`POST /api/changes/onboard` |
-| 故障单 | critical 告警自动建单（`INCIDENT_SEVERITIES`），认领 / 分派 / 备注 / 解决 / 关闭；关联告警恢复后自动置为已解决；SLA（`INCIDENT_SLA_MINUTES`，默认 60 分钟）与超时升级（`ESCALATION_MINUTES`，默认 30 / 60 / 120 分钟）只推送「升级」「违约」两类通知；统计 MTTA / MTTR 与超时单数 | 左侧导航「故障单」；`/api/incidents`、`/api/incidents/metrics` |
+| 故障单 | critical 告警自动建单（`INCIDENT_SEVERITIES`），认领 / 分派 / 备注 / 解决 / 关闭；关联告警恢复后自动置为已解决；SLA（`INCIDENT_SLA_MINUTES`，默认 60 分钟）与超时升级（`ESCALATION_MINUTES`，默认 30 / 60 / 120 分钟）从建单时刻起算、平台采不到数据的时段不计时，只推送「升级」「违约」两类通知；统计 MTTA / MTTR 与超时单数 | 左侧导航「故障单」；`/api/incidents`、`/api/incidents/metrics` |
 | 维护窗口 | 计划内维护期间，命中范围的告警不通知、不自动建单，告警列表标注维护中；支持每天 / 每周重复；窗口不改告警数据，结束后仍活跃的告警由下一轮对账自然建单 | 「故障单」页；`/api/maintenance-windows` |
 | 巡检检查表 | 巡检报告按固定口径逐项判定（设备 / 主机 / 告警 / 采集 / 变更 / 维护窗口）并折算 0–100 健康得分，结论不依赖大模型；历史报告保留最近 10 份可回看 | 「巡检报告」页；`/api/inspection/history` |
 | AI 运维变更角色 | Agent 新增运维变更子 Agent（规则提取参数，不依赖大模型）：下发网络级设置、回滚、纳管、故障单处置都只生成确认卡片，不直接执行 | 「AI 运维」页 |

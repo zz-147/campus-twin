@@ -186,8 +186,11 @@ OFFICIAL_DOCS: List[Dict[str, Any]] = [
                  "“The R can stand for repair, recovery, respond, or resolve.”——报这个指标时必须说明口径。"
                  "PagerDuty 的口径从事故创建时刻起算：MTTA 到首次确认，MTTR（mean time to resolve）到解决。"
                  "MTBF 是两次可修复故障之间的平均运行时间；可用度 Availability = MTBF / (MTBF + MTTR)。"
-                 "平台口径：MTTA = 认领时间 − 建单时间；MTTR = 标记解决时间 − 建单时间；SLA 从告警首次发生（opened_at）起算，"
+                 "平台口径：MTTA = 认领时间 − 建单时间；MTTR = 标记解决时间 − 建单时间；SLA 和超时升级都从建单时刻（clock_at）起算，"
                  "默认 60 分钟内未解决记一次违约；未认领的单每到 30 / 60 / 120 分钟升级一次。"
+                 "常见问法：SLA 从什么时候开始算？——从建单时刻算，不是从告警第一次出现算，所以平台停机期间积压的告警、"
+                 "熬过维护窗口才建单的告警，不会一建出来就已超时。停机的那段时间算不算超时？——不算：平台采不到数据的时段"
+                 "（服务停机、PT 关着、NC 长时间不可用）不计时，恢复后把计时起点整体顺延，时间线上记一条“计时顺延”。"
                  "出处：Atlassian《Common incident metrics》https://www.atlassian.com/incident-management/kpis/common-metrics ；"
                  "PagerDuty《Incident analytics》https://docs.pagerduty.com/incident-management/analytics"),
             _sec("告警必须可执行",

@@ -126,10 +126,12 @@ class CollectorPipeline:
         notify: Optional[NotifyService] = None,
         maintenance: Optional["MaintenanceService"] = None,
         incidents: Optional["IncidentService"] = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self.settings = settings
         self.store = store
         self.driver = driver
+        self._clock = clock
         # W9：场景配置服务（与 app lifespan 共享同一实例；单测可独立构造）
         self.scene = scene if scene is not None else SceneService(store)
         # W10：Webhook 通知服务（非阻塞队列；由 lifespan 启动/停止）
@@ -172,6 +174,10 @@ class CollectorPipeline:
         # 连续失败轮数 / 失败日志节流（避免 NC 长时间离线时每 5 秒刷一条 warning）
         self._consecutive_failures: int = 0
         self._last_failure_log_at: float = 0.0
+        # 上一轮成功采集的时刻（给故障单的 SLA / 升级计时判断"平台没在采"的时段）。
+        # 进程重启后从库里的 last_snapshot_at 恢复，所以停机那段时间也算得出来。
+        self._sla_prev_ok_at: Optional[float] = None
+        self._sla_prev_ok_restored: bool = False
 
     # ------------------------------------------------------------------ #
     # 生命周期
@@ -304,6 +310,13 @@ class CollectorPipeline:
                 )
         self._consecutive_failures = 0
         self._last_failure_log_at = 0.0
+        if self.incidents is not None and not self._sla_prev_ok_restored:
+            # 重启后的第一轮成功采集：先记下库里最近一次入库的时刻（本轮入库会覆盖它）
+            self._sla_prev_ok_restored = True
+            try:
+                self._sla_prev_ok_at = self.store.last_snapshot_at()
+            except Exception:  # noqa: BLE001 - 读不到就当没有中断，不影响采集
+                logger.debug("读取最近采集时刻失败", exc_info=True)
 
         now = result.collected_at or time.time()
         baseline = self._state is None
@@ -483,6 +496,9 @@ class CollectorPipeline:
                 self._maintenance_signature = signature
                 self.alerts_version += 1
         if self.incidents is not None:
+            # 先把平台没在采的时段从未结故障单的 SLA / 升级计时里扣掉，再对账
+            self.incidents.on_collection_ok(self._sla_prev_ok_at, self._clock())
+            self._sla_prev_ok_at = self._clock()
             stats = self.incidents.reconcile(active_alerts, resolved_cleared)
             escalated = self.incidents.check_escalations()
             if stats.get("created") or stats.get("resolved") or any(escalated.values()):
