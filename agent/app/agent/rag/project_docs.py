@@ -236,7 +236,7 @@ RUNBOOK_DOCS: List[Dict[str, Any]] = [
             _sec("接口与命令", "ISR4331 的 Gi0/1/0-0/1/3 与 Gi0/2/0-0/2/3 是二层交换口（ip address 报 Invalid input），三层口只有 Gi0/0/0-0/0/2 且 Gi0/0/2 在连线菜单选不到——WAN 地址配在 Vlan90/91 上；SVI 下不支持 crypto map / tunnel source / description；2960/3650 的 SVI 承载数据面。"),
             _sec("ACL", "扩展 ACL 不识别 time-exceeded 关键字（实测 Invalid input；echo-reply/unreachable 正常）——代价是校内 tracert 外网中间跳显示 * * *，平台路径追踪走 NC flow-analysis 不受影响。"),
             _sec("粘贴配置", "接口配置段之后的全局命令（ip route 等）必须显式 exit 退出接口模式，否则 PT 静默丢弃（真 IOS 会接受）；粘贴前先 enable（有 enable 密码时 Password 提示不收粘贴）。"),
-            _sec("其他", "NC 清单管理地址由 NC 自挑（不影响纳管）；发现种子不能用 HSRP 虚地址；NC 空 id 主机记录无法 API 删除（按备用键去重容错）；2911 不被 NC 支持（Unsupported 拉低健康度），路由器一律 ISR4331。"),
+            _sec("其他", "NC 清单管理地址由 NC 自挑（不影响纳管）；发现种子不能用 HSRP 虚地址；NC 主机表的残留记录无法 API 删除——空 id 记录按备用键去重，主机换 IP 后旧地址记录 ping 永远失败，平台按 MAC 把同一块网卡的多条记录合并成一条、保留 ping 成功的（常见问法：换过 IP 的电脑为什么一直报主机离线？）；2911 不被 NC 支持（Unsupported 拉低健康度），路由器一律 ISR4331。"),
         ],
     },
     {
