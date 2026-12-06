@@ -177,7 +177,7 @@ class TestMigrationV3ToV4:
         assert rows[0]["silenced_at"] is None
         meta = store.stats()["meta"]
         assert meta.get("schema_version") == str(SCHEMA_VERSION)
-        assert SCHEMA_VERSION == 7
+        assert SCHEMA_VERSION == 8
 
         # v5 新增的三张运维表也一并建好（变更记录 / 故障单 / 维护窗口）
         stats = store.stats()
@@ -232,14 +232,14 @@ class TestMigrationV5ToV6:
         # 计时起点回填为建单时刻：存量故障单升级后不会被追溯判超时
         assert row["clock_at"] == 1793340000.0 == row["opened_at"]
         assert row["status"] == "open"
-        assert store.stats()["meta"].get("schema_version") == "7"
+        assert store.stats()["meta"].get("schema_version") == str(SCHEMA_VERSION)
         # 最近一次入库时刻能读出来（给重启后判断采集中断用）
         assert store.last_snapshot_at() == 1793340000.0
         assert store.update_incident(row["id"], clock_at=1793340060.0)["clock_at"] == 1793340060.0
 
 
 def test_schema_version_constant():
-    assert SCHEMA_VERSION == 7
+    assert SCHEMA_VERSION == 8
 
 
 class TestMigrationV6ToV7:

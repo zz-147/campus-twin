@@ -103,7 +103,7 @@ def test_engine_info_describes_graph(
         assert node in info["nodes"]
     assert info["checkpointer"]["type"] == "SqliteSaver"
     assert info["human_in_the_loop"]["mechanism"].startswith("interrupt()")
-    assert info["tools"] == 27
+    assert info["tools"] == 28
     assert info["langchain_tools"] == 13
     assert info["diagnosis_backend"] == "mock provider (offline)"
     engine.close()

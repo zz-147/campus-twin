@@ -85,6 +85,7 @@ from app.inspection import InspectionService
 from app.maintenance import MaintenanceService
 from app.nc_changes import ChangeService
 from app.notify import NotifyConfigError, NotifyService
+from app.ops_report import OpsReportService
 from app.path_trace import PathTraceService
 from app.pipeline import CollectorPipeline, build_drivers, iso_time
 from app.postmortem import PostmortemService
@@ -462,9 +463,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         )
         app.state.inspection = inspection
         await inspection.start()
+        # 运维报表：「运维报表」页随时可查 / 可导出；OPS_REPORT_INTERVAL_HOURS > 0 时定时推送
+        reports = OpsReportService(store, incidents, settings, notify=notify)
+        app.state.reports = reports
+        await reports.start()
         try:
             yield
         finally:
+            await reports.stop()
             await inspection.stop()
             await pipeline.stop()
             await notify.stop()

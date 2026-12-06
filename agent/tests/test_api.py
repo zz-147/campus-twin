@@ -98,8 +98,9 @@ def test_roles_endpoint(client: TestClient) -> None:
     ]
     assert len(body["diagnosis_tools"]) == 13
     assert len(body["inference_rules"]) == 5
-    assert len(body["all_tools"]) == 27
+    assert len(body["all_tools"]) == 28
     assert "get_incidents" in body["all_tools"]
+    assert "get_ops_report" in body["all_tools"]
     assert "trace_path" in body["all_tools"]
     assert "get_alert_groups" in body["all_tools"]
     assert "get_notify_status" in body["all_tools"]

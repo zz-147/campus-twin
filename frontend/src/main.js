@@ -34,6 +34,7 @@ import { OpsViews } from './ui/opsViews.js';
 import { TopologyDesigner } from './ui/topologyDesigner.js';
 import { AiPanel } from './ui/aiPanel.js';
 import { AuditView } from './ui/auditView.js';
+import { ReportView } from './ui/reportView.js';
 import { NewDevicesBanner } from './ui/newDevices.js';
 import { PathPanel } from './ui/pathPanel.js';
 import { ObservabilityPanel } from './ui/observability.js';
@@ -71,6 +72,7 @@ let notifySettings = null;
 let pageViews = null;
 let opsViews = null;
 let auditView = null;
+let reportView = null;
 let topologyDesigner = null;
 let designConfigDevice = null;
 let designAiActionId = null;
@@ -136,6 +138,11 @@ function boot() {
   });
   // 审计日志整页：所有写操作留痕（含被门禁拒绝的请求），可筛选 / 分页 / 导出
   auditView = new AuditView(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+  });
+  // 运维报表整页：可用率 / 故障单 / 变更 / 告警 / 维护窗口 / 被拒请求，按 24 小时 / 7 天 / 30 天切换
+  reportView = new ReportView(document, {
     admin,
     onToast: (message, type) => hud?.toast(message, type),
   });
@@ -645,6 +652,7 @@ function setView(name) {
   if (view === 'changes') opsViews?.refreshChanges();
   if (view === 'incidents') opsViews?.refreshIncidents();
   if (view === 'audit') auditView?.refresh();
+  if (view === 'reports') reportView?.refresh();
 }
 
 async function handleInspection(fromPage = false) {

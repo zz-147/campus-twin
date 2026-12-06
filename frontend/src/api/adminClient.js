@@ -330,6 +330,12 @@ export class AdminClient {
     return this._request('/api/incidents/close-resolved', { method: 'POST', body: {} });
   }
 
+  // ---- 运维报表（可用率 / 故障单 / 变更 / 告警 / 维护窗口 / 被拒请求；后端纯计算）----
+  /** range 取 24h / 7d / 30d。返回 {window, period, observation, devices, hosts, links, incidents, changes, alerts, maintenance, access, summary, notes, tone} */
+  fetchOpsReport(range = '7d') {
+    return this._request(`/api/reports/ops?window=${encodeURIComponent(range)}`);
+  }
+
   // ---- 真实运维：维护窗口（期间告警不通知、不自动建单） ----
   maintenanceWindows() {
     return this._request('/api/maintenance-windows');

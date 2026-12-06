@@ -19,7 +19,8 @@
 7. 新设备/发现设备/加到场景 → recon
 8. 加设备/新增/接入 + 设备 + 配置/怎么加 → onboarding
 9. 真实运维（ops）：设置词 + 改动词 → 下发网络级设置；回滚/撤销 + 变更 → 回滚；
-   纳管 → 设备纳管；故障单 + 认领/分派/解决/关闭 → 故障单处置（都只生成确认卡片）
+   纳管 → 设备纳管；故障单 + 认领/分派/解决/关闭 → 故障单处置（都只生成确认卡片）；
+   可用率 / 报表 / 日报周报月报 / 抖动 → 运维报表（只读，统计窗口从问题里取，默认近 7 天）
 """
 from __future__ import annotations
 
@@ -130,6 +131,10 @@ _INCIDENT_RESOLVE_RE = re.compile(r"(?:把|将|帮我|帮忙|请|麻烦|给我|�
 #: “故障单 3 解决了吗”“这个故障单谁能解决”是在问，不是让平台去改
 _INCIDENT_QUESTION_WORDS = ("谁", "吗", "呢", "是不是", "能否", "能不能")
 _INCIDENT_CLOSE_WORDS = ("关闭", "关掉", "关了", "结单")
+#: 运维报表：问可用率 / 观测覆盖 / 抖动 / 报表 / 日报周报月报（"上周报告"里的"周报"不算）
+_REPORT_WORD_RE = re.compile(r"可用率|观测覆盖|报表|[日周月]报(?!告)|抖动|不可用时长|sla ?达成率")
+#: "可用率是怎么算的"问的是口径（知识库回答），不是要一份报表
+_REPORT_KNOWLEDGE_MARKERS = ("什么是", "是什么", "定义", "口径", "怎么算", "如何计算", "计算方式")
 
 
 @dataclass
@@ -424,6 +429,15 @@ def _match_incident(text: str) -> Optional[Tuple[str, str, str]]:
     return "ops", "incident", None
 
 
+def _match_ops_report(text: str) -> Optional[Tuple[str, str, str]]:
+    """问可用率 / 报表 → 运维报表（只读）。统计窗口由角色从问题里取，默认近 7 天。"""
+    if not _REPORT_WORD_RE.search(text):
+        return None
+    if _contains_any(text, _REPORT_KNOWLEDGE_MARKERS):
+        return None
+    return "ops", "ops_report", None
+
+
 #: 规则匹配器（顺序即优先级；命中后合并 plan 仍按固定优先级）
 _MATCHERS = (
     ("mcp_read", _match_mcp_read),
@@ -433,6 +447,7 @@ _MATCHERS = (
     ("ops_settings_query", _match_ops_settings_query),
     ("ops_rollback", _match_ops_rollback),
     ("ops_onboard", _match_ops_onboard),
+    ("ops_report", _match_ops_report),
     ("incident", _match_incident),
     ("write_clear_alerts", _match_write_alerts),
     ("write_silence_alerts", _match_silence_alerts),

@@ -385,6 +385,8 @@ class FixtureBackendClient:
             return {"count": len(rows), "changes": copy.deepcopy(rows)}
         if clean.startswith("/api/changes/"):
             return copy.deepcopy(self._find_change(clean[len("/api/changes/"):]))
+        if clean == "/api/reports/ops":
+            return self._ops_report(str(params.get("window") or "7d"))
         if clean == "/api/incidents/metrics":
             return self._incident_metrics()
         if clean == "/api/incidents":
@@ -1237,9 +1239,9 @@ class FixtureBackendClient:
             "status_labels": _INCIDENT_STATUS_LABELS,
         }
 
-    def _incident_metrics(self) -> Dict[str, Any]:
+    def _incident_metrics(self, hours: float = 24.0) -> Dict[str, Any]:
         now = self._ops_now
-        rows = [r for r in self._incidents if float(r.get("opened_at") or 0) >= now - 86400]
+        rows = [r for r in self._incidents if float(r.get("opened_at") or 0) >= now - hours * 3600]
         open_rows = [r for r in rows if str(r.get("status")) == "open"]
         ack_rows = [r for r in rows if str(r.get("status")) == "acknowledged"]
         resolved = [r for r in rows if r.get("resolved_at") is not None]
@@ -1264,7 +1266,7 @@ class FixtureBackendClient:
             return round(sum(values) / len(values), 1) if values else None
 
         return {
-            "window_hours": 24.0,
+            "window_hours": hours,
             "total": len(rows),
             "open": len(open_rows),
             "acknowledged": len(ack_rows),
@@ -1278,6 +1280,132 @@ class FixtureBackendClient:
             "resolved_count": len(mttr),
             "sla_compliance": round(within / len(resolved) * 100.0, 1) if resolved else None,
             "by_severity": by_severity,
+        }
+
+    def _ops_report(self, window: str) -> Dict[str, Any]:
+        """运维报表 fixture（GET /api/reports/ops）。
+
+        快照 ``ops.reports[window]`` 给了就原样返回（评测 / 演示用）；否则用内存里的变更、故障单
+        凑一份：可用率部分是固定样例数字，口径字段（notes）与真实后端一致。
+        """
+        window = str(window or "7d").strip().lower()
+        if window not in ("24h", "7d", "30d"):
+            raise BackendError(
+                "后端返回 HTTP 422（/api/reports/ops）：统计窗口只支持：24h / 7d / 30d"
+            )
+        ops_block = self._snapshot.get("ops") if isinstance(self._snapshot.get("ops"), dict) else {}
+        reports = ops_block.get("reports")
+        if isinstance(reports, dict) and isinstance(reports.get(window), dict):
+            return copy.deepcopy(reports[window])
+        now = self._ops_now
+        hours = {"24h": 24.0, "7d": 168.0, "30d": 720.0}[window]
+        label = {"24h": "近 24 小时", "7d": "近 7 天", "30d": "近 30 天"}[window]
+        since = now - hours * 3600.0
+        observed = {"24h": 20.0, "7d": 96.0, "30d": 448.0}[window]
+        coverage = round(observed / hours * 100.0, 1)
+        changes = [row for row in self._changes if float(row.get("created_at") or 0) >= since]
+        by_status: Dict[str, int] = {}
+        for row in changes:
+            key = str(row.get("status") or "")
+            by_status[key] = by_status.get(key, 0) + 1
+        incidents = self._incident_metrics(hours=hours)
+        incidents["unresolved_critical"] = sum(
+            1 for row in self._incidents
+            if float(row.get("opened_at") or 0) >= since
+            and row.get("status") in ("open", "acknowledged")
+            and row.get("severity") == "critical"
+        )
+        incidents.update({
+            "by_category": {}, "category_labels": {},
+            "severity_labels": {"critical": "严重", "warning": "警告", "info": "提示"},
+            "postmortems_saved": 0, "unreviewed": 0,
+            "action_items_total": 0, "action_items_open": 0,
+        })
+        devices = {
+            "label": "设备", "inventory": True, "total": 3, "average": 99.957, "with_downtime": 1,
+            "downtime_minutes": 35.0,
+            "worst": [{
+                "id": "d-jx", "name": "SW-JX-2960", "present": True,
+                "downtime_minutes": 35.0, "availability": 99.392,
+            }],
+        }
+        hosts = {
+            "label": "主机", "inventory": True, "total": 4, "average": 99.729, "with_downtime": 2,
+            "downtime_minutes": 140.0,
+            "worst": [
+                {"id": "h-sx1", "name": "PC-SX1", "present": True,
+                 "downtime_minutes": 90.0, "availability": 98.192},
+                {"id": "h-jx1", "name": "PC-JX1", "present": True,
+                 "downtime_minutes": 50.0, "availability": 98.996},
+            ],
+        }
+        links = {
+            "label": "链路", "inventory": False, "total": 1, "average": None, "with_downtime": 1,
+            "downtime_minutes": 20.0,
+            "rows": [{"id": "l-1", "name": "链路中断：SW-DIST-A ↔ SW-JX-2960", "present": None,
+                      "downtime_minutes": 20.0, "availability": 99.653}],
+            "worst": [{"id": "l-1", "name": "链路中断：SW-DIST-A ↔ SW-JX-2960", "present": None,
+                       "downtime_minutes": 20.0, "availability": 99.653}],
+        }
+        summary = [
+            "统计窗口 {}（fixture 样例）".format(label),
+            "设备：平均可用率 99.96%，共 3 台，1 台 出现过不可用（累计 35.0 分钟）",
+            "主机：平均可用率 99.73%，共 4 台，2 台 出现过不可用（累计 2.33 小时）",
+            "链路：1 条出现过中断，累计 20.0 分钟",
+            "平台观测 {} 小时 / 共 {} 小时（设备覆盖率 {}%，主机 {}%）".format(
+                observed, int(hours), coverage, coverage,
+            ),
+            "故障单：新建 {} 张，已解决 {}，未结 {}（其中严重 {}）；SLA 达成率 {}，MTTA {}，MTTR {}".format(
+                incidents["total"], incidents["resolved"], incidents["unresolved"],
+                incidents["unresolved_critical"], incidents["sla_compliance"],
+                incidents["mtta_minutes"], incidents["mttr_minutes"],
+            ),
+            "复盘：已保存 0 份",
+            "变更：共 {} 次（已验证 {}，失败 {}，已回滚 0，回滚失败 0）".format(
+                len(changes), by_status.get("verified", 0), by_status.get("failed", 0),
+            ),
+            "告警：共 0 条（严重 0，警告 0），当前仍活跃 0 条",
+            "维护窗口：1 个，合计 1.0 小时（窗口内不计不可用）",
+            "被拒绝的操作 2 次（其中没过门禁 1 次）",
+        ]
+        notes = [
+            {"level": "info", "text": (
+                "可用率 = 1 − 不可用时长 ÷ 观测时长。观测时长只算平台实际采到数据的时间，"
+                "平台停机、PT 关闭、NC 不可达的时间不计入分母。"
+            )},
+        ]
+        if coverage < 90.0:
+            notes.append({"level": "warning", "text": (
+                "观测覆盖率偏低——设备 {}%（fixture 样例）；没采到数据的那段时间可用情况未知，也不在分母里。".format(coverage)
+            )})
+        return {
+            "window": window, "window_label": label, "window_hours": hours,
+            "generated_at": now, "tone": "warning",
+            "period": {"since": since, "until": now},
+            "observation": {
+                "observed_hours": {"device": observed, "host": observed, "link": observed},
+                "calendar_hours": hours, "coverage": {
+                    "device": coverage, "host": coverage, "link": coverage,
+                },
+                "sufficient": {"device": True, "host": True, "link": True},
+                "min_observed_minutes": 10.0, "low_coverage": coverage < 90.0,
+            },
+            "devices": devices, "hosts": hosts, "links": links,
+            "incidents": incidents,
+            "changes": {
+                "total": len(changes), "by_status": by_status,
+                "status_labels": {}, "by_kind": {}, "kind_labels": {},
+                "verified": by_status.get("verified", 0), "failed": by_status.get("failed", 0),
+                "rollback_failed": 0, "rolled_back": 0,
+            },
+            "alerts": {
+                "total": 0, "by_type": {}, "type_labels": {}, "by_severity": {},
+                "severity_labels": {}, "top_flaps": [], "active_now": 0,
+                "retention_days": 7.0, "complete": hours <= 168.0,
+            },
+            "maintenance": {"windows": 1, "hours": 1.0},
+            "access": {"rejected": 2, "denied": 1},
+            "summary": summary, "notes": notes,
         }
 
     def _incident_create(self, body: Dict[str, Any], operator: str) -> Dict[str, Any]:

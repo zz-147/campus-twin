@@ -27,6 +27,7 @@ from app.incidents import (
 )
 from app.maintenance import MaintenanceService, REPEAT_LABELS, WindowError
 from app.nc_changes import ChangeError, ChangeService
+from app.ops_report import DEFAULT_WINDOW, ReportError
 from app.postmortem import PostmortemError
 from app.schemas import (
     IncidentAckRequest,
@@ -472,3 +473,39 @@ async def delete_maintenance_window(
         _rejected(request, operator, "maintenance.delete", exc)
         _raise(exc)
     return {"deleted": deleted, "id": window_id}
+
+
+# --------------------------------------------------------------------------- #
+# 运维报表
+# --------------------------------------------------------------------------- #
+@router.get("/api/reports/ops")
+async def ops_report(
+    request: Request,
+    window: str = Query(default=DEFAULT_WINDOW, description="统计窗口：24h / 7d / 30d"),
+) -> Dict[str, Any]:
+    """运维报表：可用率与观测覆盖、故障单与复盘、变更、告警、维护窗口、被拒请求。
+
+    纯计算，不经过大模型；可用率的分母是平台实际采到数据的时间，口径见 ``notes``。
+    """
+    try:
+        return _service(request, "reports").build(window)
+    except ReportError as exc:
+        _raise(exc)
+    return {}
+
+
+@router.get("/api/reports/ops/export.md")
+async def export_ops_report(
+    request: Request,
+    window: str = Query(default=DEFAULT_WINDOW, description="统计窗口：24h / 7d / 30d"),
+) -> Response:
+    """报表导出为 Markdown 文件（与页面是同一份数据）。"""
+    try:
+        content = _service(request, "reports").markdown(window)
+    except ReportError as exc:
+        _raise(exc)
+    return Response(
+        content=content or "",
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=ops-report-{}.md".format(window)},
+    )

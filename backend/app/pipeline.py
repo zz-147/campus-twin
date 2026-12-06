@@ -74,6 +74,8 @@ SILENCE_ECHO_WINDOW_S = 3600
 PRUNE_EVERY_N_POLLS = 60
 # 拓扑快照只保留最近 N 行：内容不变时不新增，变化才追加，历史没有读取方
 TOPOLOGY_SNAPSHOT_KEEP = 24
+# 可用率账本保留时长：月报要回看 30 天，留一年多足够；再早的按分钟桶删掉，表不会无限长
+AVAILABILITY_RETENTION_SECONDS = 400 * 86400.0
 
 
 def iso_time(ts: Optional[float]) -> Optional[str]:
@@ -174,10 +176,28 @@ class CollectorPipeline:
         # 连续失败轮数 / 失败日志节流（避免 NC 长时间离线时每 5 秒刷一条 warning）
         self._consecutive_failures: int = 0
         self._last_failure_log_at: float = 0.0
-        # 上一轮成功采集的时刻（给故障单的 SLA / 升级计时判断"平台没在采"的时段）。
-        # 进程重启后从库里的 last_snapshot_at 恢复，所以停机那段时间也算得出来。
-        self._sla_prev_ok_at: Optional[float] = None
-        self._sla_prev_ok_restored: bool = False
+        # 上一轮成功采集的时刻：给故障单的 SLA / 升级计时判断"平台没在采"的时段，
+        # 也给可用率账本当"这一轮观测了多久"。进程重启后从库里的 last_snapshot_at 恢复，
+        # 所以停机那段时间不会被当成观测时长。
+        self._prev_ok_at: Optional[float] = None
+        self._prev_ok_restored: bool = False
+        # 本轮开始时的"上一轮时刻"（一轮末尾的对账还要用它，而 _prev_ok_at 已被更新）
+        self._round_prev_ok_at: Optional[float] = None
+
+    # 哪些告警算"对象不可用"，以及它对应哪一类对象（可用率账本用）
+    OUTAGE_ENTITY_TYPES = {
+        "device_unreachable": "device",
+        "device_offline": "device",
+        "host_down": "host",
+        "link_down": "link",
+    }
+    # 每类对象"看到了"取决于哪个采集接口（CollectResult.errors 的键）
+    OBSERVATION_SOURCES = {"device": "devices", "host": "hosts", "link": "topology"}
+
+    @property
+    def _observation_gap_limit(self) -> float:
+        """两轮成功采集之间超过这个间隔，就说明中间平台没在采（停机 / NC 不可达）。"""
+        return max(30.0, 3.0 * float(self.settings.poll_interval))
 
     # ------------------------------------------------------------------ #
     # 生命周期
@@ -310,15 +330,19 @@ class CollectorPipeline:
                 )
         self._consecutive_failures = 0
         self._last_failure_log_at = 0.0
-        if self.incidents is not None and not self._sla_prev_ok_restored:
+        if not self._prev_ok_restored:
             # 重启后的第一轮成功采集：先记下库里最近一次入库的时刻（本轮入库会覆盖它）
-            self._sla_prev_ok_restored = True
+            self._prev_ok_restored = True
             try:
-                self._sla_prev_ok_at = self.store.last_snapshot_at()
+                self._prev_ok_at = self.store.last_snapshot_at()
             except Exception:  # noqa: BLE001 - 读不到就当没有中断，不影响采集
                 logger.debug("读取最近采集时刻失败", exc_info=True)
 
         now = result.collected_at or time.time()
+        # 账本与故障单计时都用注入的时钟（生产环境就是 time.time()），和 collected_at 同源；
+        # 取"处理这一轮的时刻"而不是 collected_at，是为了让换了假时钟的测试也能算准间隔
+        self._round_prev_ok_at = self._prev_ok_at
+        self._prev_ok_at = self._clock()
         baseline = self._state is None
         outcome = self._detect(result, baseline=baseline)
         if self._grace_rounds_left > 0:
@@ -363,9 +387,18 @@ class CollectorPipeline:
                         removed_alerts,
                         self.settings.alert_retention_days,
                     )
+                removed_ledger = self.store.prune_availability(now - AVAILABILITY_RETENTION_SECONDS)
+                if removed_ledger:
+                    logger.info("清理过期可用率账本 %d 行", removed_ledger)
                 self._prune_topology_snapshots()
         except Exception:  # noqa: BLE001 - 持久化失败不应打断实时链路
             logger.exception("持久化失败（实时数据仍可用）")
+
+        # 可用率账本：失败只记日志，不能影响实时链路
+        try:
+            self._record_availability(result)
+        except Exception:  # noqa: BLE001
+            logger.exception("可用率账本写入失败")
 
         # 真实运维：维护窗口判定 + 故障单对账。失败只记日志，不能影响实时链路。
         suppressed_windows: Dict[str, str] = {}
@@ -497,8 +530,7 @@ class CollectorPipeline:
                 self.alerts_version += 1
         if self.incidents is not None:
             # 先把平台没在采的时段从未结故障单的 SLA / 升级计时里扣掉，再对账
-            self.incidents.on_collection_ok(self._sla_prev_ok_at, self._clock())
-            self._sla_prev_ok_at = self._clock()
+            self.incidents.on_collection_ok(self._round_prev_ok_at, self._clock())
             stats = self.incidents.reconcile(active_alerts, resolved_cleared)
             escalated = self.incidents.check_escalations()
             if stats.get("created") or stats.get("resolved") or any(escalated.values()):
@@ -508,6 +540,46 @@ class CollectorPipeline:
                     escalated.get("escalated", 0), escalated.get("sla_breached", 0),
                 )
         return suppressed
+
+    def _record_availability(self, result: CollectResult) -> None:
+        """可用率账本：把"距上一轮成功采集的时间"记为观测时长。
+
+        此刻仍活跃的不可用类告警（见 OUTAGE_ENTITY_TYPES），其对象记同样长的不可用时长。
+        - 某个采集接口本轮失败（``result.errors``）时，依赖它的那类对象这一轮等于没看到，
+          不记观测——否则接口超时的时间会被算成"观测到且可用"；
+        - 维护窗口内被抑制的告警不算不可用，那是计划内的事；
+        - 两轮之间隔得太久说明中间平台没在采，这段时间既不算观测也不算不可用。
+        """
+        previous = self._round_prev_ok_at
+        if previous is None:
+            return
+        gap = self._clock() - float(previous)
+        if gap <= 0 or gap > self._observation_gap_limit:
+            return
+        failed = set(result.errors or {})
+        scopes = [scope for scope, source in self.OBSERVATION_SOURCES.items() if source not in failed]
+        if not scopes:
+            return
+        self.store.add_observation(previous, gap, scopes)
+        outages = [
+            alert for alert in self.store.load_active_alerts()
+            if alert.alert_type in self.OUTAGE_ENTITY_TYPES
+        ]
+        if not outages:
+            return
+        counted: Dict[Tuple[str, str], str] = {}
+        for alert in outages:
+            entity_type = self.OUTAGE_ENTITY_TYPES[alert.alert_type]
+            if entity_type not in scopes:
+                continue  # 这一类这一轮没看到，不能断定它仍不可用
+            if self.maintenance is not None and self.maintenance.is_suppressed(alert) is not None:
+                continue
+            _, _, target = (alert.dedup_key or "").partition(":")
+            entity_id = target or alert.device_id or alert.link_id or ""
+            # 同一对象同时挂两条不可用告警（"不可达"之后又"离线"）只记一次，否则会算出负的不可用
+            counted[(entity_type, entity_id)] = alert.title or ""
+        for (entity_type, entity_id), title in counted.items():
+            self.store.add_downtime(previous, gap, entity_type, entity_id, title)
 
     def _recently_silenced(self, dedup_key: str) -> bool:
         """同源告警是否在静默生效窗口内被静默过（查询失败按未静默处理，不阻塞通知）。"""

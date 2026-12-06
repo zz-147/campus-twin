@@ -38,7 +38,7 @@ from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
 
 logger = logging.getLogger("campus_twin.store")
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS device_snapshots (
@@ -207,6 +207,28 @@ CREATE TABLE IF NOT EXISTS maintenance_windows (
     created_at  REAL NOT NULL
 );
 
+-- 可用率的分母：每分钟一行，记平台在这一分钟里真正采集到数据的时间，按对象类别分列。
+-- 某一轮 /host 接口失败时主机这轮等于没看到，所以主机与设备各记各的；
+-- 平台没运行、NC 不可达的时间不算"观测到可用"，也不进分母。
+CREATE TABLE IF NOT EXISTS observation_log (
+    bucket_start  INTEGER PRIMARY KEY,
+    device_sec    REAL NOT NULL DEFAULT 0,
+    host_sec      REAL NOT NULL DEFAULT 0,
+    link_sec      REAL NOT NULL DEFAULT 0
+);
+
+-- 不可用时长账本：每分钟 × 每个对象（device / host / link）一行。
+-- 每轮成功采集时，此刻仍活跃的不可用类告警对应的对象累加"距上一轮的时间"。
+-- 单独记账而不是从告警历史反推：告警明细只保留 ALERT_RETENTION_DAYS 天，账本可以留很久。
+CREATE TABLE IF NOT EXISTS downtime_log (
+    bucket_start  INTEGER NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     TEXT NOT NULL,
+    entity_name   TEXT,
+    down_sec      REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (bucket_start, entity_type, entity_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_topology_captured ON topology_snapshots(captured_at DESC);
 CREATE INDEX IF NOT EXISTS idx_issues_active ON health_issues(active, last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at DESC);
@@ -280,6 +302,18 @@ def _unique_entities(entities: Sequence[Any], id_attr: str, fallback_attr: str) 
         seen.add(key)
         unique.append(entity)
     return unique
+
+
+def _split_minutes(start: float, seconds: float) -> List[Tuple[int, float]]:
+    """把 ``[start, start+seconds)`` 按分钟桶切开：``[(分钟桶起点, 落在该桶内的秒数)]``。"""
+    pieces: List[Tuple[int, float]] = []
+    cursor = float(start)
+    end = cursor + float(seconds)
+    while cursor < end:
+        boundary = int(cursor // 60.0) * 60 + 60
+        pieces.append((boundary - 60, min(float(boundary), end) - cursor))
+        cursor = float(boundary)
+    return pieces
 
 
 class Store:
@@ -406,6 +440,9 @@ class Store:
         # v6 -> v7：故障单增加复盘列 postmortem（JSON，可空；老单没有复盘就是 NULL）
         if "postmortem" not in incident_columns:
             conn.execute("ALTER TABLE incidents ADD COLUMN postmortem TEXT")
+
+        # v7 -> v8：可用率账本（observation_log / downtime_log）两张表由 SCHEMA_SQL 的
+        # CREATE TABLE IF NOT EXISTS 建好，没有存量数据可回填——可用率从升级后开始累计。
 
     def _backfill_metric_speed(self, conn: sqlite3.Connection) -> None:
         """迁移回填：用最近拓扑快照为历史指标补 speed_bps，并钳制越界旧值。
@@ -1162,30 +1199,45 @@ class Store:
             "total": sum(counts),
         }
 
-    def alert_counts(self, hours: float = 24.0) -> Dict[str, int]:
-        """最近 N 小时告警按 alert_type 的计数（不含软删除）。"""
-        cutoff = time.time() - max(float(hours), 0.1) * 3600.0
+    def alert_counts(
+        self, hours: float = 24.0, *, include_info: bool = True, now: Optional[float] = None
+    ) -> Dict[str, int]:
+        """最近 N 小时告警按 alert_type 的计数（不含软删除）。
+
+        ``include_info=False`` 时不数"设备上线"这类提示事件（运维报表用）。
+        """
+        cutoff = (time.time() if now is None else float(now)) - max(float(hours), 0.1) * 3600.0
         with self._db() as conn:
             rows = conn.execute(
                 "SELECT alert_type, COUNT(*) AS cnt FROM alerts "
                 "WHERE created_at >= ? AND deleted_at IS NULL "
-                "GROUP BY alert_type ORDER BY cnt DESC",
+                + (" " if include_info else "AND state != 'info' ")
+                + "GROUP BY alert_type ORDER BY cnt DESC",
                 (cutoff,),
             ).fetchall()
         return {row["alert_type"]: row["cnt"] for row in rows}
 
-    def alert_flaps(self, hours: float = 24.0, top: int = 3) -> List[Dict[str, Any]]:
+    def alert_flaps(
+        self,
+        hours: float = 24.0,
+        top: int = 3,
+        *,
+        now: Optional[float] = None,
+        include_info: bool = True,
+    ) -> List[Dict[str, Any]]:
         """最近 N 小时按 dedup_key 统计告警次数（抖动最多的目标排前）。
 
         ``title`` 取自该 dedup_key 最新一行（SQLite 的裸列取自 MAX() 所在行），
         展示时用标题代替 ``host_down:auto-123`` 这样的内部键。
+        ``include_info=False`` 时不数"设备上线"这类提示事件（它们随 NC 重启出现，不是抖动）。
         """
-        cutoff = time.time() - max(float(hours), 0.1) * 3600.0
+        cutoff = (time.time() if now is None else float(now)) - max(float(hours), 0.1) * 3600.0
         with self._db() as conn:
             rows = conn.execute(
                 "SELECT dedup_key, title, MAX(created_at) AS last_at, COUNT(*) AS cnt FROM alerts "
                 "WHERE created_at >= ? AND dedup_key != '' AND deleted_at IS NULL "
-                "GROUP BY dedup_key ORDER BY cnt DESC, last_at DESC LIMIT ?",
+                + (" " if include_info else "AND state != 'info' ")
+                + "GROUP BY dedup_key ORDER BY cnt DESC, last_at DESC LIMIT ?",
                 (cutoff, max(int(top), 1)),
             ).fetchall()
         return [
@@ -1446,8 +1498,170 @@ class Store:
         return incident if float(incident.get("opened_at") or 0) >= float(observed_at) - 1.0 else None
 
     # ------------------------------------------------------------------ #
-    # 真实运维：故障复盘要用到的关联记录（只读）
+    # 真实运维：可用率账本（观测时长 / 不可用时长）+ 故障复盘要用的关联记录
     # ------------------------------------------------------------------ #
+    #: 观测账本里各类别对应的列（类别取值与 pipeline.OUTAGE_ENTITY_TYPES 一致）
+    OBSERVATION_SCOPES = ("device", "host", "link")
+    _OBSERVED_COLUMNS = {"device": "device_sec", "host": "host_sec", "link": "link_sec"}
+    # 不可用与观测按分钟桶对齐后求和：同一分钟里的不可用不能多于同一类别的观测
+    _DOWNTIME_SUM = (
+        "SUM(MIN(d.down_sec, COALESCE(CASE d.entity_type "
+        "WHEN 'device' THEN o.device_sec WHEN 'host' THEN o.host_sec ELSE o.link_sec END, 0)))"
+    )
+
+    def add_observation(self, start: float, seconds: float, scopes: Sequence[str]) -> None:
+        """把 ``[start, start+seconds)`` 记为给定类别（device / host / link）的观测时长。
+
+        按分钟桶切开落库，统计时窗口也按分钟对齐，所以边缘不会多算或少算。
+        """
+        columns = [self._OBSERVED_COLUMNS[scope] for scope in scopes if scope in self._OBSERVED_COLUMNS]
+        if not columns or float(seconds) <= 0:
+            return
+        sql = (
+            "INSERT INTO observation_log(bucket_start, {cols}) VALUES(?, {marks}) "
+            "ON CONFLICT(bucket_start) DO UPDATE SET {sets}".format(
+                cols=", ".join(columns),
+                marks=", ".join("?" for _ in columns),
+                sets=", ".join("{0}={0}+excluded.{0}".format(name) for name in columns),
+            )
+        )
+        with self._db() as conn:
+            for bucket, part in _split_minutes(start, seconds):
+                conn.execute(sql, (bucket, *[part] * len(columns)))
+            # 第一次写账时记下起点：报表据此说明"这段时间之前没有账本数据"
+            conn.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES('availability_since', ?)",
+                (str(float(start)),),
+            )
+
+    def add_downtime(
+        self, start: float, seconds: float, entity_type: str, entity_id: str, entity_name: str
+    ) -> None:
+        """给某个对象记不可用时长（``[start, start+seconds)``，同样按分钟桶切开）。"""
+        if not entity_id or float(seconds) <= 0:
+            return
+        sql = (
+            "INSERT INTO downtime_log(bucket_start, entity_type, entity_id, entity_name, down_sec) "
+            "VALUES(?, ?, ?, ?, ?) ON CONFLICT(bucket_start, entity_type, entity_id) DO UPDATE SET "
+            "down_sec=down_sec+excluded.down_sec, entity_name=excluded.entity_name"
+        )
+        with self._db() as conn:
+            for bucket, part in _split_minutes(start, seconds):
+                conn.execute(
+                    sql, (bucket, str(entity_type), str(entity_id), str(entity_name or "")[:200], part),
+                )
+
+    def observation_series(
+        self, since: float, until: float, step: int = 3600, origin: int = 0
+    ) -> List[Dict[str, Any]]:
+        """观测账本按时间桶聚合（只含整分钟落在 ``[since, until)`` 内的桶，时间正序）。
+
+        ``[{bucket_start, device_sec, host_sec, link_sec}]``；``step`` 是桶宽（秒，60 的整数倍），
+        ``origin`` 是桶的对齐起点（统计窗口不一定整点开始，按窗口起点对齐才不会切出半个桶）。
+        """
+        width = max(60, int(step) // 60 * 60)
+        base = int(origin) // 60 * 60
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT ((bucket_start - ?) / ?) * ? + ? AS b, SUM(device_sec) AS device_sec, "
+                "SUM(host_sec) AS host_sec, SUM(link_sec) AS link_sec FROM observation_log "
+                "WHERE bucket_start>=? AND bucket_start<? GROUP BY b ORDER BY b",
+                (base, width, width, base, int(float(since) // 60) * 60, int(float(until) // 60) * 60),
+            ).fetchall()
+        return [
+            {
+                "bucket_start": int(row["b"]), "device_sec": float(row["device_sec"] or 0),
+                "host_sec": float(row["host_sec"] or 0), "link_sec": float(row["link_sec"] or 0),
+            }
+            for row in rows
+        ]
+
+    def downtime_by_entity(self, since: float, until: float) -> List[Dict[str, Any]]:
+        """不可用账本按对象汇总（不可用多的在前）：``[{entity_type, entity_id, entity_name, down_sec}]``。
+
+        ``entity_name`` 取窗口内最新一条记录的。
+        """
+        first, last = int(float(since) // 60) * 60, int(float(until) // 60) * 60
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT d.entity_type AS entity_type, d.entity_id AS entity_id, "
+                "(SELECT d2.entity_name FROM downtime_log d2 WHERE d2.entity_type=d.entity_type "
+                "AND d2.entity_id=d.entity_id AND d2.bucket_start>=? AND d2.bucket_start<? "
+                "ORDER BY d2.bucket_start DESC LIMIT 1) AS entity_name, "
+                "{sum} AS total_down FROM downtime_log d "
+                "LEFT JOIN observation_log o ON o.bucket_start=d.bucket_start "
+                "WHERE d.bucket_start>=? AND d.bucket_start<? "
+                "GROUP BY d.entity_type, d.entity_id ORDER BY total_down DESC, d.entity_type, d.entity_id"
+                .format(sum=self._DOWNTIME_SUM),
+                (first, last, first, last),
+            ).fetchall()
+        return [
+            {
+                "entity_type": row["entity_type"], "entity_id": row["entity_id"],
+                "entity_name": row["entity_name"], "down_sec": float(row["total_down"] or 0),
+            }
+            for row in rows
+        ]
+
+    def downtime_series(
+        self, since: float, until: float, step: int = 3600, origin: int = 0
+    ) -> List[Dict[str, Any]]:
+        """不可用账本按时间桶聚合：``[{bucket_start, down_sec, entities}]``（对象数 / 不可用秒数）。
+
+        ``step`` / ``origin`` 的含义同 :meth:`observation_series`。
+        """
+        width = max(60, int(step) // 60 * 60)
+        base = int(origin) // 60 * 60
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT ((d.bucket_start - ?) / ?) * ? + ? AS b, {sum} AS total_down, COUNT(*) AS entities "
+                "FROM downtime_log d LEFT JOIN observation_log o ON o.bucket_start=d.bucket_start "
+                "WHERE d.bucket_start>=? AND d.bucket_start<? GROUP BY b ORDER BY b"
+                .format(sum=self._DOWNTIME_SUM),
+                (base, width, width, base, int(float(since) // 60) * 60, int(float(until) // 60) * 60),
+            ).fetchall()
+        return [
+            {
+                "bucket_start": int(row["b"]),
+                "down_sec": float(row["total_down"] or 0),
+                "entities": int(row["entities"]),
+            }
+            for row in rows
+        ]
+
+    def prune_availability(self, before: float) -> int:
+        """删掉 ``before`` 之前的可用率账本（观测 + 不可用），返回删掉的行数。"""
+        cutoff = int(float(before) // 60) * 60
+        with self._db() as conn:
+            removed = conn.execute("DELETE FROM observation_log WHERE bucket_start<?", (cutoff,)).rowcount
+            removed += conn.execute("DELETE FROM downtime_log WHERE bucket_start<?", (cutoff,)).rowcount
+        return int(removed or 0)
+
+    def availability_started_at(self) -> Optional[float]:
+        """可用率账本的起点（第一次写账的时刻）；还没记过账返回 None。"""
+        with self._db() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key='availability_since'").fetchone()
+        if row is None:
+            return None
+        try:
+            return float(row["value"])
+        except (TypeError, ValueError):
+            return None
+
+    def alert_severity_counts(
+        self, hours: float = 24.0, *, now: Optional[float] = None
+    ) -> Dict[str, int]:
+        """最近 N 小时告警按级别的计数（不含软删除；只覆盖告警保留期内的部分）。"""
+        cutoff = (time.time() if now is None else float(now)) - max(float(hours), 0.0) * 3600.0
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT severity, COUNT(*) AS cnt FROM alerts "
+                "WHERE created_at >= ? AND deleted_at IS NULL AND state != 'info' "
+                "GROUP BY severity",
+                (cutoff,),
+            ).fetchall()
+        return {str(row["severity"] or ""): int(row["cnt"]) for row in rows}
+
     def alerts_for_postmortem(
         self,
         dedup_key: Optional[str],

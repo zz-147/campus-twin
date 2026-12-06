@@ -461,9 +461,9 @@ class IncidentService:
     def list(self, status: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
         return [self._decorate(row) for row in self.store.load_incidents(status=status, limit=limit)]
 
-    def metrics(self, hours: float = 24.0) -> Dict[str, Any]:
-        """MTTA / MTTR / SLA 达成率等（统计窗口内建的单）。"""
-        now = self._clock()
+    def metrics(self, hours: float = 24.0, *, now: Optional[float] = None) -> Dict[str, Any]:
+        """MTTA / MTTR / SLA 达成率等（统计窗口内建的单）。``now`` 不传取当前时间。"""
+        now = self._clock() if now is None else float(now)
         since = now - max(float(hours), 0.0) * 3600.0
         rows = [
             row for row in self.store.load_incidents(status=None, limit=1000)

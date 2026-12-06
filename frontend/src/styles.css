@@ -5502,6 +5502,321 @@ body.panel-dragging #scene-root canvas {
 }
 
 /* ------------------------------------------------------------------ */
+/* 运维报表页 */
+/* ------------------------------------------------------------------ */
+.report-toolbar {
+  align-items: center;
+}
+
+/* 口径说明与数据提醒：提醒级标黄（数字有局限时，先看到局限再看数字） */
+.report-notes {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid rgba(120, 200, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(10, 26, 46, 0.5);
+}
+
+.report-note {
+  margin: 2px 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.report-note.warn {
+  color: #ffcf7a;
+}
+
+.report-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+/* .ops-card + .ops-card 的上边距是给上下堆叠用的；在网格里会让同一行的两张卡片错开 12px */
+.report-grid > .ops-card {
+  margin-top: 0;
+}
+
+/* 最后一张（维护窗口 + 访问控制）通栏 */
+.report-card.wide {
+  grid-column: 1 / -1;
+}
+
+.report-ops-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 24px;
+}
+
+/* 时间条：标签 | 一排柱子 | 汇总值；第二行是对着柱子的首尾时间 */
+.report-strip {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.report-strip-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.report-strip-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 34px;
+  padding: 0 1px;
+  border-bottom: 1px solid rgba(120, 200, 255, 0.14);
+}
+
+/* 每根柱子是一条淡淡的轨道，::after 是实际高度（--h） */
+.report-col {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 1px;
+  height: 100%;
+  border-radius: 1px;
+  background: rgba(120, 200, 255, 0.06);
+}
+
+.report-col::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--h, 0%);
+  border-radius: 1px 1px 0 0;
+  background: rgba(95, 224, 255, 0.5);
+}
+
+.report-col:hover::after {
+  background: #5fe0ff;
+}
+
+.report-col.down::after {
+  background: rgba(224, 94, 94, 0.78);
+}
+
+.report-col.down:hover::after {
+  background: #ff8f8f;
+}
+
+.report-strip-value {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #d7e8f7;
+  white-space: nowrap;
+}
+
+.report-strip-axis {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+/* 指标块 */
+.report-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0 0 4px;
+}
+
+.report-facts div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.report-facts dt {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.report-facts dd {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: #dbeeff;
+}
+
+.report-facts dd.warn {
+  color: #ffcf7a;
+}
+
+.report-facts dd.bad {
+  color: #ff8f8f;
+}
+
+/* 百分比 / 文字类的值不用放大那么多 */
+.report-facts dd.report-facts-pct,
+.report-facts dd.report-facts-text {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.report-subhead {
+  margin: 12px 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #dbeeff;
+}
+
+.report-subhead small {
+  margin-left: 6px;
+  font-weight: 400;
+}
+
+/* 分布条形：说明 | 条 | 数值 */
+.report-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.report-bar-row {
+  display: grid;
+  grid-template-columns: minmax(5em, 9.5em) minmax(0, 1fr) 2.6em;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.report-bar-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #d7e8f7;
+}
+
+.report-bar-track {
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(120, 200, 255, 0.08);
+  overflow: hidden;
+}
+
+.report-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: rgba(95, 224, 255, 0.6);
+}
+
+.report-bar-fill.warn {
+  background: #ffcf7a;
+}
+
+.report-bar-fill.bad {
+  background: #ff8f8f;
+}
+
+.report-bar-row b {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: #dbeeff;
+  text-align: right;
+}
+
+.report-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: #d7e8f7;
+}
+
+.report-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.report-list li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-list b {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 对象明细表：行距比通用表格紧一些（十几台设备也不用拉很长），名字列可截断，其余列不换行 */
+.report-entity-table th,
+.report-entity-table td {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+/* 名字列可截断，其余列不换行 */
+.report-entity-table .report-entity-name {
+  max-width: 0;
+  width: 52%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-entity-table td:nth-child(2) {
+  white-space: nowrap;
+}
+
+.report-num {
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.badge-cell.warn {
+  color: #ffcf7a;
+}
+
+.report-card-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.report-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.report-check input {
+  margin: 0;
+  accent-color: #5fe0ff;
+}
+
+@media (max-width: 1100px) {
+  .report-grid,
+  .report-ops-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 故障复盘面板（挂在故障单行的展开区里） */
 /* ------------------------------------------------------------------ */
 .pm {

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""运维变更 Agent（ops）：网络级设置下发 / 变更回滚 / 设备纳管 / 故障单处置。
+"""运维变更 Agent（ops）：网络级设置下发 / 变更回滚 / 设备纳管 / 故障单处置 / 运维报表。
 
 安全边界（与其它子 Agent 一致，见 app/agent/actions.py 模块说明）：
 - 所有写操作都**只生成 action**（status=pending），用户在界面确认后才由
@@ -18,7 +18,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.agent.roles.base import ActionDraft, BaseRole, RoleContext, RoleResult
-from app.agent.routing import _match_incident
+from app.agent.routing import _REPORT_WORD_RE, _match_incident
 
 #: 确定性提取用
 _IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
@@ -70,6 +70,7 @@ class OpsRole(BaseRole):
     label = "运维变更 Agent"
     allowed_tools = (
         "get_change_capabilities", "get_network_settings", "get_changes", "get_incidents",
+        "get_ops_report",
     )
 
     # ------------------------------------------------------------------ #
@@ -85,6 +86,11 @@ class OpsRole(BaseRole):
             # 没走规则路由（LLM 回退/子任务直达）时按关键词再判一次
             hint = _guess_hint(text)
         try:
+            rules = str(route.get("rule") or "").split("+")
+            if "ops_report" in rules or (
+                hint is None and _REPORT_WORD_RE.search(text)
+            ):
+                return self._handle_report(ctx, started, text)
             if hint in INCIDENT_ACTION_HINTS or hint == "incident_query" or (
                 hint is None and _INCIDENT_WORD_RE.search(text)
             ):
@@ -240,6 +246,39 @@ class OpsRole(BaseRole):
     # ------------------------------------------------------------------ #
     # 变更：下发设置 / 回滚 / 纳管
     # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------ #
+    # 运维报表（只读）
+    # ------------------------------------------------------------------ #
+    def _handle_report(self, ctx: RoleContext, started: float, text: str) -> RoleResult:
+        window = report_window(text)
+        env = ctx.call_tool(self.toolkit, "get_ops_report", {"window": window})
+        data = env.get("data") if env.get("ok") else None
+        if not isinstance(data, dict):
+            return self._finish(
+                ctx, started,
+                "## 运维报表\n- 暂时读不到报表（后端接口未就绪或返回异常）。",
+                error="report_unavailable",
+            )
+        lines: List[str] = ["## 运维报表（{}）".format(data.get("window_label") or window)]
+        lines.extend("- " + str(line) for line in data.get("summary") or [])
+        worst = _worst_report_lines(data)
+        if worst:
+            lines.append("")
+            lines.append("### 出现过不可用的对象")
+            lines.extend(worst)
+        warnings = [
+            str(note.get("text"))
+            for note in data.get("notes") or []
+            if isinstance(note, dict) and note.get("level") == "warning" and note.get("text")
+        ]
+        if warnings:
+            lines.append("")
+            lines.append("### 看这些数字之前")
+            lines.extend("- " + note for note in warnings)
+        lines.append("")
+        lines.append("完整报表见页面「运维报表」，可导出 Markdown。")
+        return self._finish(ctx, started, "\n".join(lines), data={"report": data})
+
     def _handle_changes(
         self, ctx: RoleContext, started: float, question: str, text: str, hint: Optional[str]
     ) -> RoleResult:
@@ -534,6 +573,41 @@ def _create_title(question: str) -> str:
     title = match.group(1).strip(" ：:，,。\"'“”")
     # 去掉结尾括号里的级别说明
     return re.sub(r"[（(]\s*(严重|警告|提示|一般)\s*[)）]\s*$", "", title).strip()[:120]
+
+
+def report_window(text: str) -> str:
+    """从问题里取报表的统计窗口：月报 / 一个月 → 30d；日报 / 今天 → 24h；其余按近 7 天。"""
+    if "月报" in text or any(word in text for word in ("一个月", "30 天", "30天", "本月", "这个月", "近月")):
+        return "30d"
+    if "日报" in text or any(word in text for word in ("24 小时", "24小时", "今天", "昨天", "近一天", "最近一天")):
+        return "24h"
+    return "7d"
+
+
+def _worst_report_lines(report: Dict[str, Any]) -> List[str]:
+    """把报表里"出现过不可用"的对象拼成几行（设备 / 主机各取最差 3 个，链路全列）。"""
+    lines: List[str] = []
+    for key, label in (("devices", "设备"), ("hosts", "主机")):
+        worst = [row for row in (report.get(key) or {}).get("worst") or [] if isinstance(row, dict)]
+        if not worst:
+            continue
+        items = "；".join(
+            "{} {}%（不可用 {} 分钟）".format(
+                row.get("name"), row.get("availability"), row.get("downtime_minutes")
+            )
+            for row in worst[:3]
+        )
+        lines.append("- {}：{}".format(label, items))
+    links = [
+        row for row in (report.get("links") or {}).get("rows") or []
+        if isinstance(row, dict) and row.get("downtime_minutes")
+    ]
+    if links:
+        lines.append("- 链路：{}".format("；".join(
+            "{}（不可用 {} 分钟）".format(row.get("name"), row.get("downtime_minutes"))
+            for row in links[:3]
+        )))
+    return lines
 
 
 def _incident_table(incidents: List[Dict[str, Any]]) -> List[str]:

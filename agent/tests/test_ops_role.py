@@ -538,3 +538,72 @@ class TestEndToEnd:
         assert action["status"] == "pending" and action["danger"] is True
         # 没确认之前 NC 侧的设置没有变
         assert backend.get("/api/changes/settings")["settings"]["ntp"]["serverIp"] == "203.0.113.10"
+# --------------------------------------------------------------------------- #
+# 运维报表（只读）：路由 / 窗口提取 / 回答组装 / 接口不可用
+# --------------------------------------------------------------------------- #
+class TestReport:
+    @pytest.mark.parametrize("question", [
+        "最近一周的可用率怎么样？哪台设备最差？",
+        "看看今天的运维报表",
+        "出一份月报",
+        "哪些告警在抖动",
+        "这个月不可用时长有多少",
+    ])
+    def test_routing(self, question: str) -> None:
+        decision = route_question(question)
+        assert decision.source == "rule", question
+        assert "ops_report" in decision.matched, question
+        assert decision.action_hint is None, question
+
+    @pytest.mark.parametrize("question", [
+        "可用率是怎么算的",
+        "可用率的口径是什么",
+        "给我看看上周报告",
+    ])
+    def test_knowledge_questions_do_not_hit_report(self, question: str) -> None:
+        decision = route_question(question)
+        assert "ops_report" not in decision.matched, question
+
+    def test_role_answers_the_report(self) -> None:
+        result = run_role("最近一周可用率怎么样？哪台设备最差？", ops_backend())
+        assert result.error is None
+        assert result.tools_used == ["get_ops_report"]
+        assert "## 运维报表（近 7 天）" in result.answer
+        assert "- 设备：" in result.answer
+        assert "SW-JX-2960 99.392%（不可用 35.0 分钟）" in result.answer
+        assert "### 看这些数字之前" in result.answer  # 覆盖率偏低是提醒，要跟数字一起说
+        assert "完整报表见页面「运维报表」" in result.answer
+
+    @pytest.mark.parametrize("question, label", [
+        ("今天的可用率怎么样", "近 24 小时"),
+        ("出一份月报", "近 30 天"),
+        ("最近一周可用率", "近 7 天"),
+    ])
+    def test_window_comes_from_the_question(self, question: str, label: str) -> None:
+        result = run_role(question, ops_backend())
+        assert "## 运维报表（{}）".format(label) in result.answer
+
+    def test_custom_fixture_report_is_returned_as_is(self) -> None:
+        backend = ops_backend(reports={"7d": {
+            "window": "7d", "window_label": "近 7 天", "summary": ["统计窗口 近 7 天"],
+            "notes": [{"level": "warning", "text": "告警明细只保留 7 天，比统计窗口短。"}],
+            "devices": {"worst": [
+                {"name": "SW-TS-2960", "availability": 97.0, "downtime_minutes": 430.0},
+            ]},
+        }})
+        result = run_role("最近一周可用率", backend)
+        assert "统计窗口 近 7 天" in result.answer
+        assert "SW-TS-2960 97.0%（不可用 430.0 分钟）" in result.answer
+        assert "告警明细只保留 7 天，比统计窗口短。" in result.answer
+
+    def test_report_unavailable_is_honest(self) -> None:
+        class Down(FixtureBackendClient):
+            def get(self, path, params=None):
+                if path.startswith("/api/reports"):
+                    raise BackendError("后端不可达")
+                return super().get(path, params)
+
+        result = run_role("最近一周可用率怎么样", Down({"ops": {}}))
+        assert "暂时读不到报表" in result.answer
+        assert result.error == "report_unavailable"
+        assert result.actions == []

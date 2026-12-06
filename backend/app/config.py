@@ -146,6 +146,9 @@ class Settings:
     # 巡检报告的 AI 解读（结论 + 风险 + 建议）：生成报告时调 Agent 的 /api/summarize，
     # 拿不到就不带 ai_summary 字段；Agent 地址、令牌、超时沿用 notify_ai_summary 那几项。
     inspection_ai_summary: bool = True
+    # 运维报表定时推送间隔（小时）：每 N 小时生成一份运维报表并推送通知；0 = 关闭定时，
+    # 仍可在「运维报表」页随时查看与导出（GET /api/reports/ops）。
+    ops_report_interval_hours: int = 0
 
     # ---- W10 路径追踪 ----
     path_trace_cache_seconds: float = 120.0  # 同 source/dest 缓存 2 分钟
@@ -253,6 +256,9 @@ class Settings:
             ),
             inspection_ai_summary=_env_bool(
                 "INSPECTION_AI_SUMMARY", cls.inspection_ai_summary
+            ),
+            ops_report_interval_hours=int(
+                _env_float("OPS_REPORT_INTERVAL_HOURS", cls.ops_report_interval_hours)
             ),
             path_trace_cache_seconds=_env_float(
                 "PATH_TRACE_CACHE_SECONDS", cls.path_trace_cache_seconds

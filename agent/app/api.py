@@ -100,6 +100,7 @@ ROLE_WHITELISTS: Dict[str, List[str]] = {
     "topology_plan": ["get_scene", "get_topology", "get_devices", "search_knowledge"],
     "ops": [
         "get_change_capabilities", "get_network_settings", "get_changes", "get_incidents",
+        "get_ops_report",
     ],
 }
 
