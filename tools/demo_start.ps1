@@ -115,13 +115,14 @@ if (Test-Port 8100) {
     $env:no_proxy = '*'
     $env:HTTP_PROXY = ''
     $env:HTTPS_PROXY = ''
-    # 与后端共用本次演示的服务令牌（Agent 写操作要用）
-    $env:API_TOKEN = $ApiToken
+    # Agent → 后端写操作的服务令牌：只配 BACKEND_API_TOKEN，不打开 Agent 自己的
+    # 入站门禁（否则前端 /api/chat 也要带令牌，页面会聊不了天）
+    $env:BACKEND_API_TOKEN = $ApiToken
     Start-Process -FilePath $Py -ArgumentList '-m', 'uvicorn', 'app.api:app', '--host', '127.0.0.1', '--port', '8100', '--log-level', 'info' `
         -WorkingDirectory (Join-Path $Root 'agent') -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $Logs 'agent.out.log') `
         -RedirectStandardError (Join-Path $Logs 'agent.err.log') | Out-Null
-    Remove-Item Env:\API_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:\BACKEND_API_TOKEN -ErrorAction SilentlyContinue
     Wait-Port 8100 'AI Agent' 40 | Out-Null
 }
 

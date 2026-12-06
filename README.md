@@ -105,9 +105,10 @@ npm run dev -- --port 5173
 > 模型切换：编辑 `agent\.env` 的 `LLM_PROVIDER / LLM_BASE_URL / LLM_MODEL / LLM_API_KEY`
 > 即可在 DeepSeek / OpenAI / Ollama / mock（离线规则）之间切换，无需改代码。
 >
-> 登录门禁开启（默认）后，Agent 的写操作属于“服务调用”：在启动后端与 Agent 的环境里
-> 配同一个 `API_TOKEN`（Agent 也接受 `AGENT_API_TOKEN`），否则 AI 只能读、不能执行写动作。
-> 本机演示可临时 `$env:API_TOKEN='campus-twin-demo-token'`；已有自动化脚本暂不需要登录时，
+> 浏览器里使用 AI 不需要额外令牌：确认执行 AI 提案时，Agent 会把当前登录用户的
+> `Authorization: Bearer` 会话透传给后端，后端按该用户的角色校验（只读账号会被 403 拒绝），
+> 审计也记在这个用户名下。只有**无登录态的服务调用**（MCP / CLI / 定时任务）才需要
+> `API_TOKEN`（后端）与 `BACKEND_API_TOKEN`（Agent，同值）。已有自动化脚本暂不需要登录时，
 > 设 `$env:AUTH_REQUIRED='false'` 可恢复旧的匿名写行为（操作人取 `X-Operator`）。
 
 ### 方式 B：Docker Compose（一键启动，2026-12-01 本机实测通过）
@@ -145,13 +146,18 @@ docker compose down
 |---|---|---|
 | Origin 白名单 | 浏览器跨站伪造请求（Origin 不在白名单）→ `403`，防 CSRF：恶意网页借用户浏览器发起 AI 对话（消耗 LLM token）或确认设备级 action | 默认白名单：`5173`（大屏 dev）/ `5199`（构建产物预览）/ `8100`（同源部署）；用 `CORS_ORIGINS` / `AGENT_CORS_ORIGINS`（逗号分隔）覆盖 |
 | 登录会话（后端，默认开启） | 写请求要求身份：浏览器登录换 HMAC 会话令牌（`Authorization: Bearer`），按角色放行；未登录 → `401`，只读账号 → `403` | `AUTH_REQUIRED`（默认 `true`）、`SESSION_TTL_HOURS`（默认 12）、`ADMIN_INITIAL_USERNAME/PASSWORD`；登录页在右上角用户区 |
-| 可选 API_TOKEN | 配置后服务调用（Agent / MCP / CLI）的写请求必须携带 `X-API-Token`，否则 `401`（局域网/公网部署时启用） | 环境变量 `API_TOKEN`（后端）与 `AGENT_API_TOKEN`（Agent，回退读 `API_TOKEN` 可共用一个） |
+| 可选 API_TOKEN | 配置后服务调用（Agent / MCP / CLI）的写请求必须携带 `X-API-Token`，否则 `401`（局域网/公网部署时启用） | 后端 `API_TOKEN`；Agent 调后端用 `BACKEND_API_TOKEN`（与后端同值）；Agent 自身入站门禁用 `AGENT_API_TOKEN`（可选，开启后前端聊天也要带令牌） |
 
 不带 `Origin` 头的请求（同机 CLI、服务间调用、测试脚本）不再仅凭“本机”就放行写操作：
 默认要求登录会话或服务令牌（可用 `AUTH_REQUIRED=false` 显式关掉）；GET 只读请求不设门禁
 （跨站读由 CORS 白名单限制浏览器可达性）。门禁与认证测试见
 `backend/tests/test_security_guard.py`、`backend/tests/test_auth.py`、
 `agent/tests/test_security_guard.py`。
+
+**AI 身份委托**：浏览器里的 AI 写操作不持有独立服务身份。前端调 Agent 时已经带了
+`Authorization: Bearer <会话令牌>`，Agent 在 `/api/actions/{id}/confirm` 执行确认动作时把它
+原样转发给后端（只在请求上下文里，不落库、不写日志）；后端按该用户的角色放行/拒绝，
+审计记的是登录用户名。这样 AI 能做什么，始终等于“当前操作人自己能做什么”。
 
 **其他安全设计**：AI action 确认协议（设备级操作需人工确认，600 秒 TTL）、
 审计日志（operator/action/target/result，含通知配置变更）、告警静默生效
@@ -172,10 +178,12 @@ docker compose down
   重置口令；用户名限 ASCII（要进 HTTP 头与审计），口令至少 6 位。
 - **审计**：登录成功 / 失败、改密、建号、改角色、停用、重置口令全部写入审计日志
   （筛选族「登录与用户」）；被门禁拒绝的写请求也会留痕（operator=anonymous / result=rejected）。
+  AI 确认执行的写操作记在当前登录用户名下，和人工点击按钮的操作同一套审计。
 - **接口**：`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/change-password`、
   `GET/POST /api/users`、`PUT /api/users/{username}`、`POST /api/users/{username}/password`。
 - **兼容**：设 `AUTH_REQUIRED=false` 回到旧行为（匿名写，操作人取 `X-Operator`）；
-  服务调用（Agent / MCP / CLI）用 `X-API-Token`，服务令牌不能管理账号。
+  浏览器里的 AI 用当前登录用户的会话（身份委托，不需要服务令牌）；MCP / CLI / 定时任务等
+  无登录态服务调用用 `X-API-Token`，服务令牌不能管理账号。
 
 ## 拓扑搭建助手（设计 → 搭建 → 运维闭环）
 
@@ -263,7 +271,7 @@ docker compose down
 - 可下发的只有两类：网络级设置（NTP / Syslog / NetFlow / DNS / AAA）和设备纳管。PT 9.0.0 的 NC 上 QoS 策略接口返回畸形响应，平台不提供；NC 也不提供读取 running-config 或任意 CLI 下发。
 - 回读验证核对的是 NC 侧保存值；设备 running-config 是否生效需在设备 CLI 上人工确认（2026-12-05 实测时人工在设备 CLI 上核对过：下发后 3650、ISR4331、2960 的 running-config 随之变化）。
 - 开关：`NC_WRITE_ENABLED`（默认 true，设为 false 则所有变更接口返回 403，平台只读）；`AGENT_NETWORK_CHANGES`（默认 false，AI 助手发起的网络变更被后端拒绝，卡片如实显示拒绝原因并引导到「变更管理」页由人执行）。
-- 变更类接口同样经过写接口门禁（Origin 白名单 / 可选 `API_TOKEN`），`X-Operator` 头记入审计与变更记录。
+- 变更类接口同样经过写接口门禁（Origin 白名单 / 可选 `API_TOKEN` / 登录会话），`X-Operator` 头记入审计与变更记录。
 
 ## 目录结构
 

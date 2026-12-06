@@ -136,7 +136,9 @@ compose 通过 `${VAR:-默认值}` 注入，密钥不落文件；可在根目录
 | `AUTH_REQUIRED` | `true` | 写操作是否要求身份（登录会话 / 服务令牌）；设 `false` 回到匿名写（仅本机开发） |
 | `ADMIN_INITIAL_USERNAME` / `ADMIN_INITIAL_PASSWORD` | `admin` / `admin123` | 首次建库自动建的管理员；**上线前务必在 `.env` 覆盖初始口令**，登录后立即改密 |
 | `SESSION_TTL_HOURS` | `12` | 登录会话有效期（小时） |
-| `API_TOKEN` | 空 | 服务调用令牌（Agent / MCP / CLI 的写请求）；开登录门禁又要 AI 执行写动作时，backend 与 agent 配同一个值（也可用 `AGENT_API_TOKEN` 单独给 agent） |
+| `API_TOKEN` | 空 | 服务调用令牌（MCP / CLI 等对后端的写请求）；开登录门禁又要 AI 执行写动作时必配 |
+| `BACKEND_API_TOKEN` | 空 | 仅无登录态服务调用（MCP / CLI / 定时任务）需要：Agent 调后端时携带，与 backend 的 `API_TOKEN` 同值；浏览器里的 AI 用当前登录用户的会话（身份委托），不需要它 |
+| `AGENT_API_TOKEN` | 空 | 可选：Agent 自身的入站门禁（开启后前端 `/api/chat` 也要带 `X-API-Token`） |
 | `VITE_API_BASE` / `VITE_AGENT_BASE` | `http://127.0.0.1:8000` / `http://127.0.0.1:8100` | 浏览器侧地址（build args，改后需重新 build） |
 | `NPM_CONFIG_REGISTRY` | `https://registry.npmmirror.com` | bridge 容器 npx 拉包镜像 |
 

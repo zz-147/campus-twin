@@ -49,7 +49,13 @@ from app.agent.actions import (
     ActionStore,
 )
 from app.agent.artifacts import ArtifactStore, markdown_to_text
-from app.agent.backend import BackendError, FixtureBackendClient, HttpBackendClient
+from app.agent.backend import (
+    BackendError,
+    FixtureBackendClient,
+    HttpBackendClient,
+    reset_request_authorization,
+    set_request_authorization,
+)
 from app.agent.conversations import ConversationStore
 from app.agent.eval.fixture_data import (
     SCENARIOS_PATH,
@@ -158,7 +164,9 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
                 app.state.backend = FixtureBackendClient({})
                 app.state.backend_error = "fixture 加载失败：%s" % exc
         else:
-            app.state.backend = HttpBackendClient(config.backend_base_url, config.backend_timeout_s, config.api_token)
+            app.state.backend = HttpBackendClient(
+                config.backend_base_url, config.backend_timeout_s, config.backend_api_token
+            )
         app.state.toolkit = OpsToolkit(
             app.state.backend,
             mcp_bridge=MCPBridgeClient(config.mcp_bridge_base, config.mcp_bridge_timeout_s),
@@ -684,7 +692,14 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
         return action
 
     @app.post("/api/actions/{action_id}/confirm", tags=["actions"])
-    def confirm_action(action_id: str) -> Dict[str, Any]:
+    def confirm_action(action_id: str, request: Request) -> Dict[str, Any]:
+        """确认执行 action：把当前登录用户的会话透传给后端，写操作按该用户角色校验。
+
+        浏览器里的 AI 操作不需要服务令牌：前端请求 Agent 时已经带了
+        ``Authorization: Bearer <会话令牌>``，这里原样转发给后端；未登录 / 只读账号
+        会在后端被 401 / 403 拒绝，AI 只负责提议，权限始终由当前用户决定。
+        """
+        context = set_request_authorization(request.headers.get("authorization", ""))
         try:
             engine = app.state.engine
             if hasattr(engine, "confirm_action"):
@@ -695,6 +710,8 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
                 )
         except ActionError as exc:
             _raise_action_error(exc)
+        finally:
+            reset_request_authorization(context)
         return {"ok": action.get("status") == "executed", "action": action}
 
     @app.post("/api/actions/{action_id}/cancel", tags=["actions"])

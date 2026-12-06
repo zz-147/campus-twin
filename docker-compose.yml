@@ -87,8 +87,9 @@ services:
       AGENT_LOG_LEVEL: ${AGENT_LOG_LEVEL:-INFO}
       MCP_BRIDGE_BASE: http://mcp_bridge:8200
       MCP_BRIDGE_TIMEOUT_S: "5"
-      # 与 backend 共用同一个服务令牌（留空 = 不启用；Agent 也接受 AGENT_API_TOKEN 覆盖）
-      API_TOKEN: ${API_TOKEN:-}
+      # 与 backend 共用同一个服务令牌，但只用于 Agent → 后端（BACKEND_API_TOKEN）；
+      # 不用 API_TOKEN，避免打开 Agent 自己的入站门禁后前端 /api/chat 也被要求带令牌。
+      BACKEND_API_TOKEN: ${API_TOKEN:-}
     volumes:
       - agent_data:/app/data
     depends_on:

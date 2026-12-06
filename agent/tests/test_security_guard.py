@@ -10,8 +10,15 @@
 """
 from typing import Any, Dict
 
+import httpx
 from fastapi.testclient import TestClient
 
+from app.agent.backend import (
+    REQUEST_AUTHORIZATION,
+    HttpBackendClient,
+    reset_request_authorization,
+    set_request_authorization,
+)
 from app.api import create_app
 from app.config import AgentSettings
 
@@ -117,6 +124,71 @@ def test_api_token_fallback_to_backend_env(tmp_path):
             headers={"X-API-Token": "shared-tok"},
         )
         assert resp.status_code == 200
+
+
+def test_http_backend_forwards_user_session_to_backend():
+    """用户委托优先：当前请求带登录会话时，后端收到 Authorization，而不是服务令牌。"""
+    seen: Dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["authorization"] = request.headers.get("authorization")
+        seen["api_token"] = request.headers.get("x-api-token")
+        return httpx.Response(200, json={"ok": True})
+
+    client = HttpBackendClient("http://backend.test", 1.0, api_token="svc-token")
+    client._client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    token = set_request_authorization("Bearer user-session")
+    try:
+        client.post("/api/incidents", {"title": "测试"}, operator="agent")
+    finally:
+        reset_request_authorization(token)
+    assert seen["authorization"] == "Bearer user-session"
+    assert seen["api_token"] is None  # 用户会话优先，不叠加服务令牌
+
+    # 没有用户会话（CLI / 定时任务）才回退到服务令牌
+    client.post("/api/incidents", {"title": "测试"}, operator="agent")
+    assert seen["authorization"] is None
+    assert seen["api_token"] == "svc-token"
+
+
+def test_confirm_action_passes_user_authorization_into_execution(tmp_path):
+    """确认 action 时把当前用户的 Bearer 会话放进执行上下文，结束后还原。"""
+    with TestClient(create_app(_settings(tmp_path))) as client:
+        engine = client.app.state.engine
+        seen: Dict[str, Any] = {}
+
+        def fake_confirm(action_id: str) -> Dict[str, Any]:
+            seen["authorization"] = REQUEST_AUTHORIZATION.get()
+            return {"id": action_id, "status": "executed"}
+
+        engine.confirm_action = fake_confirm  # type: ignore[method-assign]
+        resp = client.post(
+            "/api/actions/act-1/confirm",
+            headers={"Authorization": "Bearer user-session"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        assert seen["authorization"] == "Bearer user-session"
+        # 请求结束后不能把上一个用户的会话留在上下文里
+        assert REQUEST_AUTHORIZATION.get() == ""
+
+
+def test_backend_api_token_does_not_gate_agent_chat(tmp_path):
+    """BACKEND_API_TOKEN 只给 Agent→后端用：不打开 Agent 自己的写门禁，前端聊天不受影响。"""
+    settings = _settings(tmp_path, BACKEND_API_TOKEN="backend-tok")
+    assert settings.backend_api_token == "backend-tok"
+    assert settings.api_token == ""
+    with TestClient(create_app(settings)) as client:
+        resp = client.post("/api/chat", json={"question": "你好"})
+        assert resp.status_code == 200
+
+
+def test_shared_api_token_still_feeds_both_sides(tmp_path):
+    """旧部署只配 API_TOKEN 时：Agent 门禁与后端服务令牌仍共用同一个值。"""
+    settings = _settings(tmp_path, API_TOKEN="shared-tok")
+    assert settings.api_token == "shared-tok"
+    assert settings.backend_api_token == "shared-tok"
 
 
 def test_agent_cors_origins_env_override(tmp_path):

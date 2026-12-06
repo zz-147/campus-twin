@@ -11,6 +11,7 @@ W9 新增：
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import time
@@ -22,6 +23,27 @@ import httpx
 
 #: 后端 W9 写接口统一操作者标识（Agent 身份；前端按钮操作会传 web-ui）
 AGENT_OPERATOR = "agent"
+
+#: 当前请求里“用户委托给 Agent”的 Authorization 头。
+#: 前端调 Agent 时本来就会带登录会话；Agent 确认执行 action 时把它原样转给后端，
+#: 后端按这个用户的角色校验（viewer 只读 / operator / admin），审计也记这个用户名。
+#: 只在一次请求的上下文里存在，不落库、不写日志。
+REQUEST_AUTHORIZATION: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "campus_twin_request_authorization", default=""
+)
+
+
+def set_request_authorization(value: str) -> contextvars.Token:
+    """设置当前请求的用户会话（由 Agent 的 HTTP 入口调用）。"""
+    return REQUEST_AUTHORIZATION.set(str(value or ""))
+
+
+def reset_request_authorization(token: contextvars.Token) -> None:
+    """恢复上一个上下文（请求结束/异常都要还原，避免串号）。"""
+    try:
+        REQUEST_AUTHORIZATION.reset(token)
+    except (ValueError, RuntimeError):  # 跨上下文重置时忽略，进程内最坏是空值
+        pass
 
 
 class BackendError(RuntimeError):
@@ -94,7 +116,12 @@ class HttpBackendClient:
         url = self._base_url + path
         method = method.upper()
         headers: Dict[str, str] = {}
-        if self._api_token:
+        # 用户委托优先：当前请求带登录会话时，后端按该用户身份与角色校验；
+        # 没有用户会话才回退到服务令牌（MCP / CLI / 定时任务等无登录态调用）。
+        authorization = REQUEST_AUTHORIZATION.get()
+        if authorization:
+            headers["Authorization"] = authorization
+        elif self._api_token:
             headers["X-API-Token"] = self._api_token
         if method != "GET" and operator:
             # 所有写操作必须带 X-Operator（后端审计）；只读 POST（如 /api/path-trace）传 operator=None
