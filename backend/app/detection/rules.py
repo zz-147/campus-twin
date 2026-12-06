@@ -500,6 +500,10 @@ class DetectionEngine:
             return
 
         current_links = {link.id: link for link in current.topology.links}
+        # 告警标题用设备名（UUID 对值班员不可读）；拓扑消失的链路用上一轮的名字兜底
+        device_names = {device.id: (device.hostname or device.id) for device in current.devices}
+        for device_id, device in (getattr(previous, "devices", {}) or {}).items():
+            device_names.setdefault(device_id, device.hostname or device_id)
         for link in current.topology.links:
             if not _is_link_down(link.link_status):
                 continue
@@ -512,12 +516,15 @@ class DetectionEngine:
                 self._alert(
                     rule_id="link_down",
                     severity=self.config.link_down_severity,
-                    title="链路故障：{} <-> {}".format(link.source, link.target),
+                    title="链路故障：{} <-> {}".format(
+                        device_names.get(link.source, link.source),
+                        device_names.get(link.target, link.target),
+                    ),
                     detail="linkStatus={}（{}:{} <-> {}:{}）".format(
                         link.link_status,
-                        link.source,
+                        device_names.get(link.source, link.source),
                         link.start_port_name or "?",
-                        link.target,
+                        device_names.get(link.target, link.target),
                         link.end_port_name or "?",
                     ),
                     dedup_key=key,
@@ -538,7 +545,10 @@ class DetectionEngine:
                 ClearedEvent(
                     dedup_key=key,
                     alert_type="link_down",
-                    title="链路恢复：{} <-> {}".format(link.source, link.target),
+                    title="链路恢复：{} <-> {}".format(
+                        device_names.get(link.source, link.source),
+                        device_names.get(link.target, link.target),
+                    ),
                     detail="linkStatus 恢复 {}".format(link.link_status or "up"),
                     observed_at=observed_at,
                     link_id=link_id,
@@ -561,10 +571,13 @@ class DetectionEngine:
                 self._alert(
                     rule_id="link_down",
                     severity=self.config.link_down_severity,
-                    title="链路中断：{} <-> {}".format(old_link.source, old_link.target),
+                    title="链路中断：{} <-> {}".format(
+                        device_names.get(old_link.source, old_link.source),
+                        device_names.get(old_link.target, old_link.target),
+                    ),
                     detail="链路 {} 从拓扑中消失（{}:{} <-> {}:{}）".format(
                         link_id,
-                        old_link.source,
+                        device_names.get(old_link.source, old_link.source),
                         old_link.start_port_name or "?",
                         old_link.target,
                         old_link.end_port_name or "?",

@@ -676,6 +676,20 @@ class CollectorPipeline:
             for device_id in devices:
                 suppressed_devices.setdefault(device_id, root_key)
 
+        # 告警里的设备标识可能是名称（NC issue 的 source 是设备/主机名），
+        # 统一映射回设备 id 再查抑制范围。
+        name_to_device: Dict[str, str] = {}
+        if state is not None:
+            for device_id, device in state.devices.items():
+                name_to_device[device_id] = device_id
+                if device.hostname:
+                    name_to_device[str(device.hostname)] = device_id
+            for host_id, host in state.hosts.items():
+                if host.connected_device_id:
+                    name_to_device[host_id] = host.connected_device_id
+                    if host.hostname:
+                        name_to_device[str(host.hostname)] = host.connected_device_id
+
         device_root_keys = set(root_device_alerts.values())
         link_root_keys = set(root_link_alerts.values())
         mapping: Dict[str, Optional[str]] = {}
@@ -689,6 +703,11 @@ class CollectorPipeline:
                 if key in device_root_keys:
                     continue
                 parent = suppressed_devices.get(alert.device_id or "")
+            elif alert.alert_type == "health_issue":
+                # NC 原生健康问题的 device_id 是设备/主机名，换成设备 id 再判断
+                mapped = name_to_device.get(alert.device_id or "")
+                if mapped:
+                    parent = suppressed_devices.get(mapped)
             elif alert.alert_type == "link_down" and alert.link_id and state is not None:
                 if key in link_root_keys:
                     continue

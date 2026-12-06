@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from app.collectors.base import CollectResult
 from app.collectors.simulator import SimulatorDriver
 from app.config import Settings
-from app.models import Alert, Device, HealthIssue, Link, Topology, TopologyNode
+from app.models import Alert, Device, HealthIssue, Host, Link, Topology, TopologyNode
 from app.pipeline import CollectorPipeline, PipelineState
 from app.store import Store
 
@@ -288,6 +288,28 @@ class TestAlertDependencySuppression:
 
         assert suppressed == {}
         assert store.active_alert("host_down:pc9")["suppressed_by"] is None
+
+    def test_health_issue_suppressed_by_upstream_outage(self, tmp_path):
+        """NC 健康问题的 device_id 是设备/主机名，需映射到设备 id 后判断抑制。"""
+        pipeline, store = self._make_pipeline(tmp_path)
+        assert pipeline._state is not None
+        pipeline._state.hosts = {
+            "h1": Host(id="h1", hostname="PC-JX1", connected_device_id="sw3"),
+        }
+        store.save_alert_events(self._alerts(
+            ("device_unreachable", "device_unreachable:sw2", "sw2", None),
+            ("health_issue", "health_issue:i1", "sw3", None),
+            ("health_issue", "health_issue:i2", "PC-JX1", None),
+            ("health_issue", "health_issue:i3", "sw1", None),
+        ))
+
+        suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+
+        # sw3 与它下挂主机 PC-JX1 的健康问题跟随根因；上游核心 sw1 的不抑制
+        assert suppressed == {
+            "health_issue:i1": "device_unreachable:sw2",
+            "health_issue:i2": "device_unreachable:sw2",
+        }
 
     def test_link_down_suppresses_downstream_side(self, tmp_path):
         """核心—汇聚链路中断：抑制汇聚侧及以下，核心侧不受影响。"""
