@@ -35,6 +35,8 @@ import { TopologyDesigner } from './ui/topologyDesigner.js';
 import { AiPanel } from './ui/aiPanel.js';
 import { AuditView } from './ui/auditView.js';
 import { ReportView } from './ui/reportView.js';
+import { AuthUI } from './ui/auth.js';
+import { UsersView } from './ui/usersView.js';
 import { NewDevicesBanner } from './ui/newDevices.js';
 import { PathPanel } from './ui/pathPanel.js';
 import { ObservabilityPanel } from './ui/observability.js';
@@ -73,6 +75,8 @@ let pageViews = null;
 let opsViews = null;
 let auditView = null;
 let reportView = null;
+let authUI = null;
+let usersView = null;
 let topologyDesigner = null;
 let designConfigDevice = null;
 let designAiActionId = null;
@@ -146,6 +150,23 @@ function boot() {
     admin,
     onToast: (message, type) => hud?.toast(message, type),
   });
+  // 登录 / 账号入口：顶部用户区；账号管理整页只对管理员显示
+  authUI = new AuthUI(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+    onViewUsers: () => setView('users'),
+    onChanged: (user) => {
+      // 登录态变化时：停在账号页且已不是管理员 → 回大屏；仍是管理员则刷新列表
+      if ((document.body.dataset.view || 'dashboard') !== 'users') return;
+      if (user?.role === 'admin') usersView?.refresh();
+      else setView('dashboard');
+    },
+  });
+  usersView = new UsersView(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+  });
+  authUI.init();
   setView('dashboard');
   // W16：通知设置对话框（懒创建 DOM；配置接口 404 时优雅降级）
   notifySettings = new NotifySettings(document, {
@@ -270,6 +291,12 @@ function boot() {
     },
     get notifySettings() {
       return notifySettings;
+    },
+    get auth() {
+      return authUI;
+    },
+    get usersView() {
+      return usersView;
     },
   };
 
@@ -554,10 +581,21 @@ function focusDeviceByName(deviceName) {
 // W9：告警数据管理（删除 / 清空已恢复 / 静默，不依赖 Agent）
 // --------------------------------------------------------------------------- //
 function handleAdminError(error, actionLabel) {
+  const detail = String(error?.detail || '').trim();
+  if (error?.status === 401 || error?.kind === 'unauthorized') {
+    // 未登录 / 会话过期：直接弹登录框，别让人只看到一个看不懂的 401
+    authUI?.openLogin(true);
+    hud.toast(`${actionLabel}失败：${detail || '请先登录'}`, 'warn');
+    return;
+  }
+  if (error?.status === 403 || error?.kind === 'forbidden') {
+    hud.toast(`${actionLabel}失败：${detail || '没有权限'}`, 'error');
+    return;
+  }
   if (error?.kind === 'unsupported') {
     hud.toast(`后端 W9 接口尚未就绪：${actionLabel}失败（404）`, 'warn');
   } else {
-    hud.toast(`${actionLabel}失败：${error?.message || error}`, 'error');
+    hud.toast(`${actionLabel}失败：${detail || error?.message || error}`, 'error');
   }
 }
 
@@ -653,6 +691,7 @@ function setView(name) {
   if (view === 'incidents') opsViews?.refreshIncidents();
   if (view === 'audit') auditView?.refresh();
   if (view === 'reports') reportView?.refresh();
+  if (view === 'users') usersView?.refresh();
 }
 
 async function handleInspection(fromPage = false) {

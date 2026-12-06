@@ -100,7 +100,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 def _run_full_agent(provider, settings: AgentSettings, args) -> int:
-    backend = HttpBackendClient(settings.backend_base_url, settings.backend_timeout_s)
+    backend = HttpBackendClient(settings.backend_base_url, settings.backend_timeout_s, settings.api_token)
     toolkit = OpsToolkit(backend)
     agent = OpsAgent(
         provider=provider,

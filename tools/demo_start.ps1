@@ -17,6 +17,9 @@ $Py = Join-Path $Root '.venv\Scripts\python.exe'
 $McpPy = Join-Path $Root '.venv-mcp314\Scripts\python.exe'
 $Logs = Join-Path $Root 'logs'
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+# 登录门禁（AUTH_REQUIRED 默认 true）下，Agent 的写操作属于服务调用：每次启动生成一个
+# 随机服务令牌，后端与 Agent 使用同一个。令牌只在本次启动的进程环境里，不写文件、不进仓库。
+$ApiToken = -join ((1..48) | ForEach-Object { '{0:x}' -f (Get-Random -Maximum 16) })
 
 function Test-Port([int]$Port) {
     try {
@@ -91,11 +94,14 @@ if (Test-Port 8000) {
     $env:NOTIFY_WEBHOOK_URL = 'http://127.0.0.1:9000/webhook'
     $env:NOTIFY_WEBHOOK_TYPE = 'generic'
     $env:NOTIFY_MIN_SEVERITY = 'critical'
+    # 服务调用令牌（Agent / MCP 的写请求），只给本次启动的进程
+    $env:API_TOKEN = $ApiToken
     Start-Process -FilePath $Py -ArgumentList '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8000', '--log-level', 'info' `
         -WorkingDirectory (Join-Path $Root 'backend') -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $Logs 'backend.out.log') `
         -RedirectStandardError (Join-Path $Logs 'backend.err.log') | Out-Null
     Remove-Item Env:\NOTIFY_ENABLED, Env:\NOTIFY_WEBHOOK_URL, Env:\NOTIFY_WEBHOOK_TYPE, Env:\NOTIFY_MIN_SEVERITY -ErrorAction SilentlyContinue
+    Remove-Item Env:\API_TOKEN -ErrorAction SilentlyContinue
     Remove-Item Env:\NO_PROXY, Env:\no_proxy, Env:\HTTP_PROXY, Env:\HTTPS_PROXY -ErrorAction SilentlyContinue
     Wait-Port 8000 '后端' 40 | Out-Null
 }
@@ -109,10 +115,13 @@ if (Test-Port 8100) {
     $env:no_proxy = '*'
     $env:HTTP_PROXY = ''
     $env:HTTPS_PROXY = ''
+    # 与后端共用本次演示的服务令牌（Agent 写操作要用）
+    $env:API_TOKEN = $ApiToken
     Start-Process -FilePath $Py -ArgumentList '-m', 'uvicorn', 'app.api:app', '--host', '127.0.0.1', '--port', '8100', '--log-level', 'info' `
         -WorkingDirectory (Join-Path $Root 'agent') -WindowStyle Hidden `
         -RedirectStandardOutput (Join-Path $Logs 'agent.out.log') `
         -RedirectStandardError (Join-Path $Logs 'agent.err.log') | Out-Null
+    Remove-Item Env:\API_TOKEN -ErrorAction SilentlyContinue
     Wait-Port 8100 'AI Agent' 40 | Out-Null
 }
 

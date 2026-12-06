@@ -50,9 +50,17 @@ class BackendClient(Protocol):
 class HttpBackendClient:
     """真实后端 client（httpx）：http://127.0.0.1:8000。"""
 
-    def __init__(self, base_url: str = "http://127.0.0.1:8000", timeout_s: float = 5.0) -> None:
+    def __init__(
+        self,
+        base_url: str = "http://127.0.0.1:8000",
+        timeout_s: float = 5.0,
+        api_token: str = "",
+    ) -> None:
         self._base_url = (base_url or "http://127.0.0.1:8000").rstrip("/")
         self._timeout = max(0.5, float(timeout_s))
+        # 后端开启登录门禁（AUTH_REQUIRED）后，Agent 是"服务调用"：带 X-API-Token，
+        # 身份仍由 X-Operator: agent 自报（后端审计里能对上）
+        self._api_token = str(api_token or "")
         self._client: Optional[httpx.Client] = None
         self._w9_cache: Optional[Dict[str, Any]] = None
 
@@ -86,6 +94,8 @@ class HttpBackendClient:
         url = self._base_url + path
         method = method.upper()
         headers: Dict[str, str] = {}
+        if self._api_token:
+            headers["X-API-Token"] = self._api_token
         if method != "GET" and operator:
             # 所有写操作必须带 X-Operator（后端审计）；只读 POST（如 /api/path-trace）传 operator=None
             headers["X-Operator"] = operator

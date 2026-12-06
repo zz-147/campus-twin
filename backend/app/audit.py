@@ -48,6 +48,12 @@ ACTION_LABELS: Dict[str, str] = {
     "notify.config": "修改通知配置",
     "notify.test": "发送测试通知",
     "inspection.run": "手动巡检",
+    "auth.login": "登录",
+    "auth.login_failed": "登录失败",
+    "auth.password.change": "修改自己的密码",
+    "auth.password.reset": "重置用户密码",
+    "user.create": "创建用户",
+    "user.update": "更新用户（角色 / 停用）",
     "access.denied": "跨站写请求被拒绝",
     "access.unauthorized": "接口令牌校验失败",
 }
@@ -60,6 +66,7 @@ ACTION_FAMILIES: Tuple[Dict[str, Any], ...] = (
     {"key": "maintenance", "label": "维护窗口", "prefixes": ("maintenance",)},
     {"key": "scene", "label": "场景与拓扑", "prefixes": ("scene", "topology")},
     {"key": "notify", "label": "通知与巡检", "prefixes": ("notify", "inspection")},
+    {"key": "auth", "label": "登录与用户", "prefixes": ("auth", "user")},
     {"key": "access", "label": "访问控制", "prefixes": ("access",)},
 )
 

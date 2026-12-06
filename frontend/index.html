@@ -57,6 +57,11 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 4.9L18.6 9.6l-4.9 1.7L12 16.2l-1.7-4.9L5.4 9.6l4.9-1.7z"/><path d="M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg>
             <span>AI 运维</span>
           </button>
+          <div class="nav-group">系统</div>
+          <button type="button" class="nav-btn hidden" data-view="users" id="nav-users">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M16.5 7.5h4M18.5 5.5v4"/></svg>
+            <span>账号管理</span>
+          </button>
         </nav>
         <div class="vignette" aria-hidden="true"></div>
         <header class="topbar">
@@ -116,6 +121,13 @@
           </div>
 
           <div class="controls">
+            <div class="user-chip" id="user-chip" role="button" tabindex="0" title="登录 / 账号">
+              <span class="user-chip-dot" aria-hidden="true"></span>
+              <span class="user-chip-text">
+                <strong>未登录</strong>
+                <small>只读</small>
+              </span>
+            </div>
             <label class="switch" title="场景自动旋转">
               <input type="checkbox" id="toggle-rotate" checked />
               <span>自动旋转</span>
@@ -499,6 +511,17 @@
           </div>
           <div class="page-body" id="audit-body">
             <div class="table-empty">正在加载审计日志…</div>
+          </div>
+        </section>
+
+        <!-- 账号管理（仅管理员）：账号 / 角色 / 停用 / 重置口令；所有操作写审计 -->
+        <section class="page-view" id="view-users" data-page="users">
+          <div class="page-head">
+            <h2>账号管理</h2>
+            <span class="page-sub" id="users-sub">—</span>
+          </div>
+          <div class="page-body" id="users-body">
+            <div class="table-empty">正在加载账号…</div>
           </div>
         </section>
 

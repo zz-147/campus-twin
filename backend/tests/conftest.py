@@ -26,3 +26,21 @@ def load_fixture(name: str) -> Any:
 @pytest.fixture()
 def fixture_loader():
     return load_fixture
+
+
+@pytest.fixture(autouse=True)
+def auth_gate_off_by_default(monkeypatch):
+    """测试默认关掉登录门禁（绝大多数用例不关心登录，写请求按旧行为匿名放行）。
+
+    生产默认 AUTH_REQUIRED=true；这里只改测试里构造出来的 Settings，不碰生产默认值。
+    要验证门禁本身的用例显式传 auth_required=True（见 test_auth.py）。
+    """
+    from app import config as config_module
+
+    original_init = config_module.Settings.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("auth_required", False)
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(config_module.Settings, "__init__", init)

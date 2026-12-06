@@ -38,7 +38,7 @@ from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
 
 logger = logging.getLogger("campus_twin.store")
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS device_snapshots (
@@ -227,6 +227,19 @@ CREATE TABLE IF NOT EXISTS downtime_log (
     entity_name   TEXT,
     down_sec      REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (bucket_start, entity_type, entity_id)
+);
+
+-- 登录与角色：本地账号（用户名 ASCII、PBKDF2 口令、角色、令牌版本）。
+-- 改密码 / 停用账号把 token_version +1，该用户签发的所有会话令牌立即失效。
+CREATE TABLE IF NOT EXISTS users (
+    username      TEXT PRIMARY KEY,
+    display_name  TEXT,
+    role          TEXT NOT NULL DEFAULT 'viewer',
+    password_hash TEXT NOT NULL,
+    token_version INTEGER NOT NULL DEFAULT 0,
+    disabled      INTEGER NOT NULL DEFAULT 0,
+    created_at    REAL NOT NULL,
+    updated_at    REAL
 );
 
 CREATE INDEX IF NOT EXISTS idx_topology_captured ON topology_snapshots(captured_at DESC);
@@ -444,6 +457,9 @@ class Store:
         # v7 -> v8：可用率账本（observation_log / downtime_log）两张表由 SCHEMA_SQL 的
         # CREATE TABLE IF NOT EXISTS 建好，没有存量数据可回填——可用率从升级后开始累计。
 
+        # v8 -> v9：users 表（登录与角色）由 SCHEMA_SQL 建好；初始管理员由 AuthService
+        # 在启动时 seed（表为空才建，口令来自 ADMIN_INITIAL_PASSWORD）。
+
     def _backfill_metric_speed(self, conn: sqlite3.Connection) -> None:
         """迁移回填：用最近拓扑快照为历史指标补 speed_bps，并钳制越界旧值。
 
@@ -658,6 +674,20 @@ class Store:
             return float(row["value"])
         except (TypeError, ValueError):
             return None
+
+    def get_meta(self, key: str) -> Optional[str]:
+        """读一个 meta 键值（auth_secret 等服务自管的小状态）。"""
+        with self._db() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key=?", (str(key),)).fetchone()
+        return str(row["value"]) if row is not None and row["value"] is not None else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(key), str(value)),
+            )
 
     def load_latest_devices(self) -> List[Dict[str, Any]]:
         with self._db() as conn:
@@ -1496,6 +1526,54 @@ class Store:
         if incident.get("status") != "closed":
             return incident
         return incident if float(incident.get("opened_at") or 0) >= float(observed_at) - 1.0 else None
+
+    # ------------------------------------------------------------------ #
+    # 登录与角色：本地账号（业务规则在 app/auth.py，这里只管存取）
+    # ------------------------------------------------------------------ #
+    def count_users(self) -> int:
+        with self._db() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
+        return int(row[0] or 0)
+
+    def create_user(
+        self, username: str, password_hash: str, role: str, display_name: Optional[str] = None
+    ) -> None:
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO users(username, display_name, role, password_hash, token_version, "
+                "disabled, created_at) VALUES(?, ?, ?, ?, 0, 0, ?)",
+                (str(username), str(display_name or "") or None, str(role),
+                 str(password_hash), time.time()),
+            )
+
+    def get_user(self, username: str) -> Optional[Dict[str, Any]]:
+        """单个账号（含口令哈希与令牌版本，登录校验用；不要往外抛）。"""
+        with self._db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (str(username),)).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        """账号清单（不含口令哈希），用户名正序。"""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT username, display_name, role, token_version, disabled, created_at, updated_at "
+                "FROM users ORDER BY username"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_user(self, username: str, **fields: Any) -> None:
+        """更新账号字段（role / display_name / disabled / token_version / password_hash）。"""
+        allowed = ("role", "display_name", "disabled", "token_version", "password_hash")
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if not updates:
+            return
+        updates["updated_at"] = time.time()
+        assignments = ", ".join("{}=?".format(key) for key in updates)
+        with self._db() as conn:
+            conn.execute(
+                "UPDATE users SET {} WHERE username=?".format(assignments),
+                [*updates.values(), str(username)],
+            )
 
     # ------------------------------------------------------------------ #
     # 真实运维：可用率账本（观测时长 / 不可用时长）+ 故障复盘要用的关联记录

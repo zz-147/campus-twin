@@ -158,7 +158,7 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
                 app.state.backend = FixtureBackendClient({})
                 app.state.backend_error = "fixture 加载失败：%s" % exc
         else:
-            app.state.backend = HttpBackendClient(config.backend_base_url, config.backend_timeout_s)
+            app.state.backend = HttpBackendClient(config.backend_base_url, config.backend_timeout_s, config.api_token)
         app.state.toolkit = OpsToolkit(
             app.state.backend,
             mcp_bridge=MCPBridgeClient(config.mcp_bridge_base, config.mcp_bridge_timeout_s),

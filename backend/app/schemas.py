@@ -183,3 +183,40 @@ class MaintenanceWindowRequest(BaseModel):
     repeat_mode: Literal["none", "daily", "weekly"] = "none"
     enabled: bool = True
     note: str = Field(default="", max_length=500)
+
+
+class LoginRequest(BaseModel):
+    """POST /api/auth/login 请求体。"""
+
+    username: str = Field(min_length=1, max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    """POST /api/auth/change-password 请求体（自己改自己的）。"""
+
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class UserCreateRequest(BaseModel):
+    """POST /api/users 请求体（管理员）。"""
+
+    username: str = Field(min_length=2, max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+    role: Literal["admin", "operator", "viewer"]
+    display_name: str = Field(default="", max_length=40)
+
+
+class UserUpdateRequest(BaseModel):
+    """PUT /api/users/{username} 请求体（管理员）：只传要改的字段。"""
+
+    role: Optional[Literal["admin", "operator", "viewer"]] = None
+    display_name: Optional[str] = Field(default=None, max_length=40)
+    disabled: Optional[bool] = None
+
+
+class UserPasswordResetRequest(BaseModel):
+    """POST /api/users/{username}/password 请求体（管理员重置口令）。"""
+
+    new_password: str = Field(min_length=1, max_length=128)

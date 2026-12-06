@@ -66,7 +66,9 @@ from pydantic import BaseModel, Field
 from app import __version__
 from app.ai_summary import SummaryClient
 from app.alert_groups import build_alert_groups
+from app.api_auth import router as auth_router
 from app.api_ops import router as ops_router
+from app.auth import AuthService
 from app.audit import (
     ACTION_FAMILIES,
     ACTION_LABELS,
@@ -385,9 +387,15 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         store = Store(settings.db_path)
+        # 先建表（幂等）：登录账号的 seed、场景 seed 都依赖表已就绪
+        store.init_db()
         app.state.store = store
         app.state.settings = settings
         app.state.manager = manager
+        # 登录与角色：本地账号 + 会话令牌；首次建库 seed 初始管理员（见 app/auth.py）
+        auth = AuthService(store, settings)
+        auth.ensure_admin()
+        app.state.auth = auth
         # W9：场景配置服务（首次访问自动 seed 默认 4 楼栋/12 设备）
         scene = SceneService(store)
         app.state.scene = scene
@@ -488,6 +496,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.state.manager = manager
     # 真实运维端点（变更闭环 / 故障单 / 维护窗口）：实现在 app/api_ops.py
     app.include_router(ops_router)
+    app.include_router(auth_router)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
@@ -502,6 +511,44 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     # 不带 Origin 的请求（同机 CLI / 服务间调用 / 测试）放行——信任域为本机。
     # ------------------------------------------------------------------ #
     trusted_origins = {o.rstrip("/") for o in settings.cors_origins if o.strip()}
+
+    # 只读语义但用 POST 的接口（不产生状态变化），不进写门禁
+    READ_LIKE_POSTS = {"/api/path-trace"}
+    # 登录与自助改密本身就是换凭据：门禁放行，端点内部自己要求会话 / 写审计
+    AUTH_POSTS = {"/api/auth/login", "/api/auth/change-password"}
+    # 只有登录的管理员能动：服务令牌（X-API-Token）也不放行——改账号必须是有登录态的人
+    ADMIN_WRITE_PREFIXES = ("/api/users",)
+
+    def _authorize_write(request: Request) -> "tuple[bool, Optional[str], Optional[tuple]]":
+        """写请求的身份判定：会话令牌 → 服务令牌 → （门禁关闭时）匿名放行。
+
+        返回 ``(放行?, 操作人, (状态码, 提示))``；拒绝时提示是给前端展示的中文。
+        """
+        auth: AuthService = getattr(app.state, "auth", None)
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer ") and auth is not None:
+            session = auth.session_from_header(authorization)
+            if session is None:
+                return False, None, (401, "登录会话无效或已过期，请重新登录")
+            if session.get("role") == "viewer":
+                return False, None, (403, "只读账号没有写权限，请联系管理员调整角色")
+            # 值班员打到 /api/users 的 403 由端点内的管理员校验给出（提示更具体）
+            return True, str(session.get("username") or ""), None
+        api_token = str(getattr(settings, "api_token", "") or "")
+        if api_token:
+            if request.headers.get("x-api-token", "") != api_token:
+                return False, None, (401, "缺少或错误的 X-API-Token")
+            if request.url.path.startswith(ADMIN_WRITE_PREFIXES):
+                return False, None, (403, "用户管理只能由管理员账号在页面上操作")
+            operator = normalize_operator(request.headers.get("x-operator")) or "api"
+            # 服务身份要进 HTTP 头与审计，必须是 ASCII（见 app/auth.py 的约定）
+            if any(ord(ch) > 127 for ch in operator):
+                return False, None, (400, "X-Operator 只能是 ASCII 字符")
+            return True, operator, None
+        if not getattr(settings, "auth_required", True):
+            # 门禁关闭（本机开发 / 已有自动化）：回到旧行为，操作人取 X-Operator 头
+            return True, normalize_operator(request.headers.get("x-operator")) or "web-ui", None
+        return False, None, (401, "请先登录后再执行写操作")
 
     def _audit_denied(request: Request, action: str, detail: Dict[str, Any]) -> None:
         """被门禁拒绝的写请求也留痕（operator=anonymous，result=rejected）。
@@ -522,6 +569,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.middleware("http")
     async def state_change_guard(request: Request, call_next):
         if request.method in ("POST", "DELETE", "PUT", "PATCH"):
+            path = request.url.path
             origin = request.headers.get("origin", "")
             if origin and origin.rstrip("/") not in trusted_origins:
                 _audit_denied(request, "access.denied", {
@@ -531,16 +579,25 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                     {"detail": "跨站请求被拒绝：来源 {} 不在白名单".format(origin or "未知")},
                     status_code=403,
                 )
-            token_required = bool(getattr(settings, "api_token", ""))
-            if token_required:
-                supplied = request.headers.get("x-api-token", "")
-                if supplied != settings.api_token:
+            if path not in READ_LIKE_POSTS and path not in AUTH_POSTS:
+                allowed, operator, failure = _authorize_write(request)
+                if not allowed:
+                    status, detail = failure or (401, "请先登录")
                     _audit_denied(request, "access.unauthorized", {
-                        "origin": origin[:200], "reason": "bad_api_token",
-                        # 只记有没有带令牌，不记令牌内容
-                        "token_present": bool(supplied),
+                        "origin": origin[:200], "path": path[:120],
+                        "reason": "auth_failed", "status": status,
+                        # 只记有没有带令牌 / 会话，不记令牌内容
+                        "token_present": bool(request.headers.get("x-api-token")),
+                        "bearer_present": bool(request.headers.get("authorization")),
                     })
-                    return JSONResponse({"detail": "缺少或错误的 X-API-Token"}, status_code=401)
+                    return JSONResponse({"detail": detail}, status_code=status)
+                # 操作人统一以身份为准（会话用户名 / 服务令牌的 X-Operator）：改写请求头，
+                # 各端点继续读 X-Operator，不给"会话是 A、头里写 B"的伪造留口子
+                if operator and operator.isascii():
+                    request.scope["headers"] = [
+                        (key, value) for key, value in request.scope["headers"]
+                        if key != b"x-operator"
+                    ] + [(b"x-operator", operator.encode("ascii"))]
         return await call_next(request)
 
     # ------------------------------------------------------------------ #

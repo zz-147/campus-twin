@@ -133,6 +133,10 @@ compose 通过 `${VAR:-默认值}` 注入，密钥不落文件；可在根目录
 | `LLM_PROVIDER` | `mock` | 默认离线；切 `deepseek` 等时配合下面变量 |
 | `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | 空 | **真实密钥只从环境变量/.env 注入** |
 | `AGENT_DATA_SOURCE` / `AGENT_ENGINE` | `http` / `langgraph` | Agent 数据源与编排引擎 |
+| `AUTH_REQUIRED` | `true` | 写操作是否要求身份（登录会话 / 服务令牌）；设 `false` 回到匿名写（仅本机开发） |
+| `ADMIN_INITIAL_USERNAME` / `ADMIN_INITIAL_PASSWORD` | `admin` / `admin123` | 首次建库自动建的管理员；**上线前务必在 `.env` 覆盖初始口令**，登录后立即改密 |
+| `SESSION_TTL_HOURS` | `12` | 登录会话有效期（小时） |
+| `API_TOKEN` | 空 | 服务调用令牌（Agent / MCP / CLI 的写请求）；开登录门禁又要 AI 执行写动作时，backend 与 agent 配同一个值（也可用 `AGENT_API_TOKEN` 单独给 agent） |
 | `VITE_API_BASE` / `VITE_AGENT_BASE` | `http://127.0.0.1:8000` / `http://127.0.0.1:8100` | 浏览器侧地址（build args，改后需重新 build） |
 | `NPM_CONFIG_REGISTRY` | `https://registry.npmmirror.com` | bridge 容器 npx 拉包镜像 |
 

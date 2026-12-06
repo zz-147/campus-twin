@@ -214,6 +214,17 @@ class Settings:
     # 超时升级阈值（分钟，逗号分隔）：未认领的故障单每到一级推送一次升级通知；留空 = 关闭。
     escalation_minutes: Tuple[int, ...] = (30, 60, 120)
 
+    # ---- 登录与角色 ----
+    # 写操作（POST/PUT/PATCH/DELETE）是否要求身份：浏览器会话令牌（登录换取）或服务令牌
+    # （X-API-Token，Agent / MCP / CLI 用）。GET 只读不设门禁。关掉后回到旧行为：写请求
+    # 匿名放行，操作人取 X-Operator 头（本机开发 / 已有自动化脚本用）。
+    auth_required: bool = True
+    # 首次建库时自动创建的管理员账号与初始口令（README 有说明，登录后请立即修改）。
+    admin_initial_username: str = "admin"
+    admin_initial_password: str = "admin123"
+    # 会话令牌有效期（小时）：到期后重新登录；改密码 / 停用账号会使旧令牌立即失效。
+    session_ttl_hours: float = 12.0
+
     @classmethod
     def from_env(cls) -> "Settings":
         """从环境变量构造配置；未设置的项使用本机开发默认值。"""
@@ -320,6 +331,14 @@ class Settings:
             escalation_minutes=_env_int_list(
                 "ESCALATION_MINUTES", cls.escalation_minutes
             ),
+            auth_required=_env_bool("AUTH_REQUIRED", cls.auth_required),
+            admin_initial_username=_env_str(
+                "ADMIN_INITIAL_USERNAME", cls.admin_initial_username
+            ),
+            admin_initial_password=_env_str(
+                "ADMIN_INITIAL_PASSWORD", cls.admin_initial_password
+            ),
+            session_ttl_hours=_env_float("SESSION_TTL_HOURS", cls.session_ttl_hours),
         )
 
     def ensure_dirs(self) -> None:
