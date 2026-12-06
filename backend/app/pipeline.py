@@ -34,7 +34,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 from app.collectors.base import CollectResult, Driver, MetricGenerator
 from app.collectors.netcon import NetconDriver
@@ -553,34 +553,158 @@ class CollectorPipeline:
             return False
         return len(self._recent_clears.get(dedup_key, [])) >= threshold
 
+    def _topology_graph(self) -> Tuple[Dict[str, List[str]], Dict[str, int]]:
+        """当前拓扑的邻接表 + 每台设备到核心的最短跳数。
+
+        园区网是树状拓扑：核心取名称含 core/核心 的设备，识别不到时取度数最高的设备。
+        链路 up/down 不影响物理连接，全部参与构图。
+        """
+        state = self._state
+        if state is None:
+            return {}, {}
+        adj: Dict[str, List[str]] = {device_id: [] for device_id in state.devices}
+        for link in state.links.values():
+            if link.source in adj and link.target in adj:
+                adj[link.source].append(link.target)
+                adj[link.target].append(link.source)
+        if not adj:
+            return {}, {}
+        cores = [
+            device_id
+            for device_id, device in state.devices.items()
+            if "core" in str(device.hostname or device_id).lower()
+            or "核心" in str(device.hostname or "")
+        ]
+        if not cores:
+            cores = [max(adj, key=lambda device_id: len(adj[device_id]))]
+        depths: Dict[str, int] = {}
+        queue: List[str] = []
+        for core in cores:
+            depths[core] = 0
+            queue.append(core)
+        while queue:
+            current = queue.pop(0)
+            for peer in adj.get(current, []):
+                if peer not in depths:
+                    depths[peer] = depths[current] + 1
+                    queue.append(peer)
+        return adj, depths
+
+    def _downstream_devices(
+        self, root_id: str, adj: Dict[str, List[str]], depths: Dict[str, int]
+    ) -> Set[str]:
+        """根因设备的下游设备（离核心更远且与根因连通），不含根因自身。"""
+        root_depth = depths.get(root_id)
+        if root_depth is None:
+            return set()
+        affected: Set[str] = set()
+        queue = [root_id]
+        visited = {root_id}
+        while queue:
+            current = queue.pop(0)
+            for peer in adj.get(current, []):
+                if peer in visited:
+                    continue
+                visited.add(peer)
+                if depths.get(peer, -1) > root_depth:
+                    affected.add(peer)
+                    queue.append(peer)
+        return affected
+
     def _apply_dependency_suppression(self) -> Dict[str, str]:
-        """告警依赖抑制：设备级故障在时，抑制其下挂主机 host_down 的衍生噪声。
+        """拓扑级告警依赖抑制。
 
-        - 父级：active 的 ``device_unreachable`` / ``device_offline``（按 device_id 关联）；
-        - 子级：``host_down``（检测时 device_id 已指向接入设备）；
-        - 父级恢复后自动清空标记（映射里给 None）。
+        - 设备根因（device_unreachable / device_offline）：抑制其拓扑下游设备的
+          设备告警、下游设备下挂主机的 host_down，以及两端都在下游的 link_down；
+        - 链路根因（link_down）：抑制链路下游侧设备及其下挂主机的衍生告警；
+        - 根因告警自身永不被抑制；父级恢复后清空标记（映射里给 None）。
 
-        返回本轮被抑制的 ``{子 dedup_key: 父 dedup_key}``，供通知过滤与广播标注。
+        返回本轮被抑制的 ``{子 dedup_key: 根因 dedup_key}``，供通知过滤与广播标注。
         """
         active = self.store.load_active_alerts()
-        parents: Dict[str, str] = {}
+        if not active:
+            return {}
+        state = self._state
+        adj, depths = self._topology_graph()
+
+        unreachable_devices: Dict[str, str] = {}
+        root_link_alerts: Dict[str, str] = {}
         for alert in active:
+            if not alert.dedup_key:
+                continue
             if alert.alert_type in ("device_unreachable", "device_offline") and alert.device_id:
-                parents[alert.device_id] = alert.dedup_key
+                unreachable_devices.setdefault(alert.device_id, alert.dedup_key)
+            elif alert.alert_type == "link_down" and alert.link_id:
+                root_link_alerts.setdefault(alert.link_id, alert.dedup_key)
+
+        # 链路根因的下游范围：链路下游侧设备及其全部下游
+        link_downstream: Dict[str, Set[str]] = {}
+        for link_id, root_key in root_link_alerts.items():
+            link = state.links.get(link_id) if state is not None else None
+            if link is None:
+                continue
+            source_depth = depths.get(link.source)
+            target_depth = depths.get(link.target)
+            if source_depth is None or target_depth is None or source_depth == target_depth:
+                continue
+            downstream = link.target if target_depth > source_depth else link.source
+            link_downstream[root_key] = {downstream} | self._downstream_devices(
+                downstream, adj, depths
+            )
+
+        # 真根因：不可达设备里排除「因上游链路或其它设备故障而连带不可达」的
+        root_device_alerts: Dict[str, str] = {}
+        for device_id, key in unreachable_devices.items():
+            derived = any(
+                device_id in devices for devices in link_downstream.values()
+            ) or any(
+                other != device_id
+                and device_id in self._downstream_devices(other, adj, depths)
+                for other in unreachable_devices
+            )
+            if not derived:
+                root_device_alerts[device_id] = key
+
+        # 下游设备 -> 根因 dedup_key（同一设备被多个根因覆盖时保留第一个）
+        suppressed_devices: Dict[str, str] = {}
+        for root_device, root_key in root_device_alerts.items():
+            # 根因设备本身也纳入：直接挂它下面的主机同样属于衍生告警
+            suppressed_devices.setdefault(root_device, root_key)
+            for device_id in self._downstream_devices(root_device, adj, depths):
+                suppressed_devices.setdefault(device_id, root_key)
+        for root_key, devices in link_downstream.items():
+            for device_id in devices:
+                suppressed_devices.setdefault(device_id, root_key)
+
+        device_root_keys = set(root_device_alerts.values())
+        link_root_keys = set(root_link_alerts.values())
         mapping: Dict[str, Optional[str]] = {}
         suppressed: Dict[str, str] = {}
         for alert in active:
-            if alert.alert_type != "host_down" or not alert.dedup_key:
+            key = alert.dedup_key
+            if not key:
                 continue
-            parent = parents.get(alert.device_id or "")
-            if parent and parent != alert.dedup_key:
-                mapping[alert.dedup_key] = parent
-                suppressed[alert.dedup_key] = parent
+            parent: Optional[str] = None
+            if alert.alert_type in ("host_down", "device_unreachable", "device_offline"):
+                if key in device_root_keys:
+                    continue
+                parent = suppressed_devices.get(alert.device_id or "")
+            elif alert.alert_type == "link_down" and alert.link_id and state is not None:
+                if key in link_root_keys:
+                    continue
+                link = state.links.get(alert.link_id)
+                if link is not None:
+                    parent = suppressed_devices.get(link.source) or suppressed_devices.get(
+                        link.target
+                    )
+            if parent and parent != key:
+                mapping[key] = parent
+                suppressed[key] = parent
             elif alert.suppressed_by:
-                mapping[alert.dedup_key] = None
+                mapping[key] = None
         changed = self.store.update_alert_suppressions(mapping)
         if changed:
-            logger.info("依赖抑制：%d 条主机告警的抑制标记已更新", changed)
+            logger.info("依赖抑制：%d 条告警的抑制标记已更新", changed)
             self.alerts_version += 1
         return suppressed
 

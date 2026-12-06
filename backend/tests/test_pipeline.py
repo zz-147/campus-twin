@@ -9,7 +9,7 @@ from app.collectors.base import CollectResult
 from app.collectors.simulator import SimulatorDriver
 from app.config import Settings
 from app.models import Alert, Device, HealthIssue, Link, Topology, TopologyNode
-from app.pipeline import CollectorPipeline
+from app.pipeline import CollectorPipeline, PipelineState
 from app.store import Store
 
 
@@ -204,9 +204,12 @@ class TestPipelinePollOnce:
 
 
 class TestAlertDependencySuppression:
-    """告警依赖抑制：设备级故障抑制下挂主机的 host_down 衍生噪声。"""
+    """拓扑级告警依赖抑制：根因设备抑制其下游设备与主机的衍生告警。
 
-    def _make_pipeline(self, tmp_path):
+    拓扑：CORE-1(sw1) — AGG-1(sw2) — ACC-1(sw3)
+    """
+
+    def _make_pipeline(self, tmp_path, core_name: str = "CORE-1"):
         settings = Settings(
             db_path=str(tmp_path / "campus.db"),
             driver="simulator",
@@ -221,52 +224,121 @@ class TestAlertDependencySuppression:
             driver=simulator,
             metrics_driver=simulator,
         )
+        result = make_result(
+            device_specs=[("sw1", "Reachable"), ("sw2", "Reachable"), ("sw3", "Reachable")],
+            link_specs=[("l1", "sw1", "sw2", "up"), ("l2", "sw2", "sw3", "up")],
+        )
+        result.devices[0].hostname = core_name
+        pipeline._state = PipelineState.from_result(result)  # noqa: SLF001
         return pipeline, store
 
     @staticmethod
-    def _alerts(device_outage: str = "sw1", host_device: str = "sw1") -> List[Alert]:
-        return [
-            Alert(
-                alert_type="device_unreachable", severity="critical",
-                title="设备不可达：SW-1", dedup_key="device_unreachable:" + device_outage,
-                device_id=device_outage, state="active",
-            ),
-            Alert(
-                alert_type="host_down", severity="critical",
-                title="主机离线：PC-1", dedup_key="host_down:pc1",
-                device_id=host_device, state="active",
-            ),
-        ]
+    def _alerts(*specs) -> List[Alert]:
+        """specs: (alert_type, dedup_key, device_id, link_id)"""
+        items = []
+        for alert_type, key, device_id, link_id in specs:
+            items.append(Alert(
+                alert_type=alert_type, severity="critical", title=key,
+                dedup_key=key, device_id=device_id, link_id=link_id, state="active",
+            ))
+        return items
 
-    def test_host_alert_suppressed_when_access_device_unreachable(self, tmp_path):
+    def test_aggregation_outage_suppresses_downstream(self, tmp_path):
         pipeline, store = self._make_pipeline(tmp_path)
-        store.save_alert_events(self._alerts())
+        store.save_alert_events(self._alerts(
+            ("device_unreachable", "device_unreachable:sw2", "sw2", None),
+            ("device_unreachable", "device_unreachable:sw3", "sw3", None),
+            ("host_down", "host_down:pc1", "sw3", None),
+            ("host_down", "host_down:pc2", "sw2", None),
+        ))
 
         suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
-        assert suppressed == {"host_down:pc1": "device_unreachable:sw1"}
-        assert store.active_alert("host_down:pc1")["suppressed_by"] == "device_unreachable:sw1"
-        assert store.alert_stats()["suppressed"] == 1
 
-    def test_unrelated_host_keeps_normal_alert(self, tmp_path):
+        assert suppressed == {
+            "device_unreachable:sw3": "device_unreachable:sw2",
+            "host_down:pc1": "device_unreachable:sw2",
+            "host_down:pc2": "device_unreachable:sw2",
+        }
+        assert store.alert_stats()["suppressed"] == 3
+
+    def test_core_outage_suppresses_whole_tree(self, tmp_path):
         pipeline, store = self._make_pipeline(tmp_path)
-        store.save_alert_events(self._alerts(device_outage="sw1", host_device="sw2"))
+        store.save_alert_events(self._alerts(
+            ("device_unreachable", "device_unreachable:sw1", "sw1", None),
+            ("device_unreachable", "device_unreachable:sw2", "sw2", None),
+            ("host_down", "host_down:pc3", "sw3", None),
+        ))
 
         suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+
+        assert suppressed == {
+            "device_unreachable:sw2": "device_unreachable:sw1",
+            "host_down:pc3": "device_unreachable:sw1",
+        }
+
+    def test_upstream_host_is_not_suppressed_by_downstream_outage(self, tmp_path):
+        """下游接入交换机故障不能反过来抑制上游设备下挂的主机（方向必须正确）。"""
+        pipeline, store = self._make_pipeline(tmp_path)
+        store.save_alert_events(self._alerts(
+            ("device_unreachable", "device_unreachable:sw3", "sw3", None),
+            ("host_down", "host_down:pc9", "sw2", None),
+        ))
+
+        suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+
         assert suppressed == {}
-        assert store.active_alert("host_down:pc1")["suppressed_by"] is None
-        assert store.alert_stats()["suppressed"] == 0
+        assert store.active_alert("host_down:pc9")["suppressed_by"] is None
+
+    def test_link_down_suppresses_downstream_side(self, tmp_path):
+        """核心—汇聚链路中断：抑制汇聚侧及以下，核心侧不受影响。"""
+        pipeline, store = self._make_pipeline(tmp_path)
+        store.save_alert_events(self._alerts(
+            ("link_down", "link_down:l1", None, "l1"),
+            ("device_unreachable", "device_unreachable:sw3", "sw3", None),
+            ("host_down", "host_down:pc4", "sw3", None),
+        ))
+
+        suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+
+        assert suppressed == {
+            "device_unreachable:sw3": "link_down:l1",
+            "host_down:pc4": "link_down:l1",
+        }
 
     def test_marker_cleared_after_parent_recovers(self, tmp_path):
         pipeline, store = self._make_pipeline(tmp_path)
-        store.save_alert_events(self._alerts())
+        store.save_alert_events(self._alerts(
+            ("device_unreachable", "device_unreachable:sw2", "sw2", None),
+            ("host_down", "host_down:pc5", "sw3", None),
+        ))
         pipeline._apply_dependency_suppression()  # noqa: SLF001
+        assert store.active_alert("host_down:pc5")["suppressed_by"] == "device_unreachable:sw2"
 
-        store.resolve_alert("device_unreachable:sw1", observed_at=100.0, reason="设备恢复")
+        store.resolve_alert("device_unreachable:sw2", observed_at=100.0, reason="设备恢复")
         suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
 
         assert suppressed == {}
-        assert store.active_alert("host_down:pc1")["suppressed_by"] is None
+        assert store.active_alert("host_down:pc5")["suppressed_by"] is None
         assert store.alert_stats()["suppressed"] == 0
+
+    def test_falls_back_to_highest_degree_device_without_core_name(self, tmp_path):
+        """拓扑里没有 CORE 命名时，用度数最高的设备当根，仍然能判断方向。"""
+        pipeline, store = self._make_pipeline(tmp_path, core_name="SW1")
+        # 换成星形：sw1 直连 sw2/sw3，度数最高 → fallback 当核心
+        star = make_result(
+            device_specs=[("sw1", "Reachable"), ("sw2", "Reachable"), ("sw3", "Reachable")],
+            link_specs=[("l1", "sw1", "sw2", "up"), ("l2", "sw1", "sw3", "up")],
+        )
+        star.devices[0].hostname = "SW1"
+        pipeline._state = PipelineState.from_result(star)  # noqa: SLF001
+        store.save_alert_events(self._alerts(
+            ("device_unreachable", "device_unreachable:sw1", "sw1", None),
+            ("device_unreachable", "device_unreachable:sw3", "sw3", None),
+        ))
+
+        suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+
+        assert suppressed == {"device_unreachable:sw3": "device_unreachable:sw1"}
 
 
 class TestFlapSuppression:
