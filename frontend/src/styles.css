@@ -6254,3 +6254,102 @@ body.panel-dragging #scene-root canvas {
 .users-table small.ops-muted {
   color: #6f7a86;
 }
+
+/* ---- 安全事件页（非法接入 / 位置变化 / IP 冲突 + 演练） ---- */
+.security-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.security-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid rgba(120, 150, 180, 0.22);
+  border-radius: 10px;
+  background: rgba(16, 24, 34, 0.72);
+}
+
+.security-card span {
+  color: #7b8591;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.security-card strong {
+  color: #edf0f3;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.security-h3 {
+  margin: 20px 0 8px;
+  color: #9fb0c2;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.security-sim {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.security-sim label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #9fb0c2;
+  font-size: 12px;
+}
+
+.security-sim input {
+  min-width: 140px;
+  padding: 6px 8px;
+  border: 1px solid rgba(120, 150, 180, 0.28);
+  border-radius: 6px;
+  background: rgba(10, 16, 24, 0.85);
+  color: #dfe7ef;
+  font-size: 12px;
+}
+
+.security-note {
+  margin-top: 10px;
+  color: #7b8591;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.security-status {
+  display: inline-flex;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.security-status.known {
+  color: #7ddc9a;
+  background: rgba(60, 180, 110, 0.12);
+}
+
+.security-status.pending {
+  color: #f0c878;
+  background: rgba(226, 166, 61, 0.14);
+}
+
+.security-status.ignored {
+  color: #8a94a0;
+  background: rgba(120, 140, 160, 0.12);
+}
+
+@media (max-width: 900px) {
+  .security-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

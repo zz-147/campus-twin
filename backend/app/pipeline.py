@@ -63,6 +63,7 @@ from app.models import (
 )
 from app.notify import NotifyService
 from app.scene import SceneService
+from app.security import SecurityDetector
 from app.store import Store
 
 logger = logging.getLogger("campus_twin.pipeline")
@@ -131,6 +132,7 @@ class CollectorPipeline:
         notify: Optional[NotifyService] = None,
         maintenance: Optional["MaintenanceService"] = None,
         incidents: Optional["IncidentService"] = None,
+        security: Optional[SecurityDetector] = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.settings = settings
@@ -144,6 +146,8 @@ class CollectorPipeline:
         # 真实运维：维护窗口（抑制通知）与故障单（自动建单 / 恢复 / 超时升级）
         self.maintenance = maintenance
         self.incidents = incidents
+        # 安全事件：非法接入/位置变化/IP 冲突（真实）+ ARP/DDoS 演练（仿真）
+        self.security = security
         self.metrics_driver = metrics_driver
         self._broadcast_fn = broadcast
         # W3 检测引擎（规则实现见 app/detection/rules.py；可替换为其它引擎）
@@ -390,6 +394,18 @@ class CollectorPipeline:
             logger.exception("新设备检测失败（scene_config 比对）")
 
         self._last_metrics = metrics
+
+        # 安全事件：真实规则（非法接入/位置变化/IP 冲突）+ 仿真演练（ARP/DDoS）。
+        # 与状态规则共用告警生命周期、通知与故障单；仿真事件会带 source=simulator。
+        if self.security is not None:
+            try:
+                security_alerts, security_cleared = self.security.evaluate(
+                    result, self.store.load_active_alerts(), baseline=baseline
+                )
+                outcome.alerts.extend(security_alerts)
+                outcome.cleared.extend(security_cleared)
+            except Exception:  # noqa: BLE001 - 安全模块失败不影响采集与其它告警
+                logger.exception("安全事件检测失败")
 
         # 设备隔离聚合：一台设备多条链路（含全部上联）同时中断时，升级为一条
         # critical「设备隔离」事件，避免链路告警各自为战、通知门槛又过滤掉 warning。

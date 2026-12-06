@@ -60,6 +60,11 @@ ALERT_TYPE_LABELS: Dict[str, str] = {
     "device_offline": "设备离线",
     "link_down": "链路中断",
     "health_issue": "健康问题",
+    "security_rogue_host": "非法接入",
+    "security_host_changed": "接入位置异常",
+    "security_ip_conflict": "IP 冲突",
+    "security_arp_spoof": "ARP 欺骗演练",
+    "security_ddos": "DDoS 演练",
 }
 SEVERITY_ORDER = ("critical", "warning", "info")
 

@@ -70,6 +70,26 @@ _ALERT_HINTS: Dict[str, Dict[str, str]] = {
         "category": "device",
         "direction": "检查设备电源与上联链路；刚重启过的话等引导期结束再判断",
     },
+    "security_rogue_host": {
+        "category": "security",
+        "direction": "核对新 MAC 的接入端口与使用人，确认是否授权；未授权则隔离端口并加入黑名单",
+    },
+    "security_host_changed": {
+        "category": "security",
+        "direction": "核对主机换端口/换 IP 的原因与变更记录，确认是否为私接、搬迁或 DHCP 变更",
+    },
+    "security_ip_conflict": {
+        "category": "security",
+        "direction": "在接入交换机上核对 ARP/MAC 表与端口安全配置，定位伪造 MAC 的来源端口",
+    },
+    "security_arp_spoof": {
+        "category": "security",
+        "direction": "这是仿真演练事件；真实环境需结合 DAI/DHCP Snooping 与交换机 ARP 表定位",
+    },
+    "security_ddos": {
+        "category": "security",
+        "direction": "这是仿真演练事件；真实环境需结合 SNMP/NetFlow 流量与端口利用率确认攻击源",
+    },
 }
 _DEFAULT_HINT = {"category": "unknown", "direction": "结合该设备近期告警、采集状态和路径追踪结果进一步定位"}
 
@@ -77,6 +97,7 @@ _CATEGORY_ACTIONS = {
     "network": "核对接入端口与线缆，必要时更换后观察",
     "device": "检查设备电源与运行状态，必要时重启后观察",
     "config": "核对变更前后的配置差异，确认是否需要回退",
+    "security": "隔离可疑终端/端口，核对资产白名单与交换机 ARP/端口安全配置",
     "human": "把这次涉及的步骤补进操作手册，避免再次误操作",
     "external": "与供电 / 上游线路的责任方确认原因，并补一条检测规则让监控先发现",
     "unknown": "确认根因后在复盘中补全",

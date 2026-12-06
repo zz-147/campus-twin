@@ -19,6 +19,11 @@ const ALERT_TYPE_LABELS = {
   metric_high: '指标超阈值',
   device_online: '设备上线',
   link_up: '链路恢复',
+  security_rogue_host: '非法接入',
+  security_host_changed: '接入位置异常',
+  security_ip_conflict: 'IP 冲突',
+  security_arp_spoof: 'ARP 欺骗演练',
+  security_ddos: 'DDoS 演练',
 };
 
 const esc = (value) =>

@@ -207,6 +207,49 @@ export class AdminClient {
     });
   }
 
+  // ---- 安全事件：资产基线 + 非法接入/位置变化/IP 冲突 + 演练 ----
+  securityOverview() {
+    return this._request('/api/security/overview');
+  }
+
+  securityAssets({ status = 'all', limit = 200 } = {}) {
+    return this._request(
+      `/api/security/assets?status=${encodeURIComponent(status)}&limit=${encodeURIComponent(limit)}`,
+    );
+  }
+
+  confirmSecurityAsset(mac) {
+    return this._request(`/api/security/assets/${encodeURIComponent(mac)}/confirm`, {
+      method: 'POST',
+      body: {},
+    });
+  }
+
+  ignoreSecurityAsset(mac) {
+    return this._request(`/api/security/assets/${encodeURIComponent(mac)}/ignore`, {
+      method: 'POST',
+      body: {},
+    });
+  }
+
+  injectSecurityArpSpoof(payload) {
+    return this._request('/api/debug/security/arp-spoof', {
+      method: 'POST',
+      body: payload || {},
+    });
+  }
+
+  injectSecurityDdos(payload) {
+    return this._request('/api/debug/security/ddos', {
+      method: 'POST',
+      body: payload || {},
+    });
+  }
+
+  resetSecuritySimulation() {
+    return this._request('/api/debug/security/reset', { method: 'POST', body: {} });
+  }
+
   fetchInspectionHistory() {
     return this._request('/api/inspection/history');
   }

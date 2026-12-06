@@ -764,7 +764,7 @@ cd D:\zdsh\campus-twin\backend
 | `/api/hosts` 与 NC `/host` 一致性 | 6 台主机逐条比对 **ping_status mismatch=0** |
 | 主机新鲜度 | `hosts_observed_at` 随每轮采集推进（6s 后 +5.0s）；`polls=4` 时 `host_fetch_count=4`（每轮都真的拉了 /host） |
 | 健康网络防误报 | 连续多轮 `alert_states.active=0`（无虚假告警） |
-| 检测规则目录 | `/api/detection/rules` 返回 9 条结构化规则 + 时间基准说明 |
+| 检测规则目录 | `/api/detection/rules` 返回 14 条结构化规则（含 5 条安全事件）+ 时间基准说明 |
 
 **实测 2：fixture 回放“NC issue 滞后但 host 已恢复”**（离线 Mock NC，2s 轮询）：
 

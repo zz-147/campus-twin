@@ -38,7 +38,7 @@ from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
 
 logger = logging.getLogger("campus_twin.store")
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # meta 表里属于密钥、不能出现在任何诊断输出中的键（stats() 会经 /api/health 暴露）。
 SENSITIVE_META_KEYS = frozenset({"auth_secret"})
@@ -235,6 +235,28 @@ CREATE TABLE IF NOT EXISTS downtime_log (
     PRIMARY KEY (bucket_start, entity_type, entity_id)
 );
 
+-- 安全资产基线：MAC 为主键，known = 白名单，pending = 待确认，ignored = 忽略。
+-- 基线位置（hostname/ip/device/interface）与最近一次观测（last_*）分开存：
+-- 主机换端口/换 IP 时基线不动，管理员确认后才把 last_* 固化为新基线。
+CREATE TABLE IF NOT EXISTS security_assets (
+    mac              TEXT PRIMARY KEY,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    source           TEXT NOT NULL DEFAULT 'learned',
+    hostname         TEXT,
+    ip               TEXT,
+    device_id        TEXT,
+    device_name      TEXT,
+    interface        TEXT,
+    last_hostname    TEXT,
+    last_ip          TEXT,
+    last_device_id   TEXT,
+    last_device_name TEXT,
+    last_interface   TEXT,
+    first_seen       REAL NOT NULL,
+    last_seen        REAL NOT NULL,
+    updated_at       REAL NOT NULL
+);
+
 -- 登录与角色：本地账号（用户名 ASCII、PBKDF2 口令、角色、令牌版本）。
 -- 改密码 / 停用账号把 token_version +1，该用户签发的所有会话令牌立即失效。
 CREATE TABLE IF NOT EXISTS users (
@@ -258,6 +280,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action, created_at DESC
 CREATE INDEX IF NOT EXISTS idx_changes_created ON change_records(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, opened_at DESC);
 CREATE INDEX IF NOT EXISTS idx_incidents_dedup ON incidents(dedup_key);
+CREATE INDEX IF NOT EXISTS idx_security_assets_status ON security_assets(status, last_seen DESC);
 """
 
 
@@ -473,6 +496,10 @@ class Store:
         }
         if "suppressed_by" not in alert_columns_v10:
             conn.execute("ALTER TABLE alerts ADD COLUMN suppressed_by TEXT")
+
+        # v10 -> v11：安全资产基线 security_assets 由 SCHEMA_SQL 的
+        # CREATE TABLE IF NOT EXISTS 建好；首次运行时由 SecurityDetector 用
+        # 当前 /host 主机做 baseline seed，不需要迁移存量数据。
 
     def _backfill_metric_speed(self, conn: sqlite3.Connection) -> None:
         """迁移回填：用最近拓扑快照为历史指标补 speed_bps，并钳制越界旧值。
@@ -702,6 +729,79 @@ class Store:
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(key), str(value)),
             )
+
+    # ------------------------------------------------------------------ #
+    # 安全资产基线（非法接入 / 位置变化检测）
+    # ------------------------------------------------------------------ #
+    def load_security_assets(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        """安全资产列表；status 为空或 all 时返回全部，按最近观测倒序。"""
+        sql = "SELECT * FROM security_assets"
+        params: List[Any] = []
+        if status and status != "all":
+            sql += " WHERE status=?"
+            params.append(str(status))
+        sql += " ORDER BY last_seen DESC, mac"
+        with self._db() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_security_asset(self, mac: str) -> Optional[Dict[str, Any]]:
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT * FROM security_assets WHERE mac=?", (str(mac).upper(),)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def upsert_security_asset(self, asset: Dict[str, Any]) -> None:
+        """写入或更新一条资产（mac 必须存在）。"""
+        fields = (
+            "mac", "status", "source", "hostname", "ip", "device_id", "device_name",
+            "interface", "last_hostname", "last_ip", "last_device_id",
+            "last_device_name", "last_interface", "first_seen", "last_seen", "updated_at",
+        )
+        values = [asset.get(field) for field in fields]
+        placeholders = ", ".join("?" for _ in fields)
+        updates = ", ".join(
+            "{}=excluded.{}".format(field, field) for field in fields if field != "mac"
+        )
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO security_assets ({}) VALUES({}) "
+                "ON CONFLICT(mac) DO UPDATE SET {}".format(
+                    ", ".join(fields), placeholders, updates
+                ),
+                values,
+            )
+
+    def update_security_asset(self, mac: str, fields: Dict[str, Any]) -> int:
+        """按 MAC 更新指定字段，返回受影响行数（不存在时为 0）。"""
+        allowed = {
+            "status", "source", "hostname", "ip", "device_id", "device_name",
+            "interface", "last_hostname", "last_ip", "last_device_id",
+            "last_device_name", "last_interface", "first_seen", "last_seen", "updated_at",
+        }
+        patch = {key: value for key, value in (fields or {}).items() if key in allowed}
+        if not patch:
+            return 0
+        assignments = ", ".join("{}=?".format(key) for key in patch)
+        params = list(patch.values()) + [str(mac).upper()]
+        with self._db() as conn:
+            cursor = conn.execute(
+                "UPDATE security_assets SET {} WHERE mac=?".format(assignments), params
+            )
+            return cursor.rowcount or 0
+
+    def security_asset_counts(self) -> Dict[str, int]:
+        """资产状态计数：{total, known, pending, ignored}。"""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM security_assets GROUP BY status"
+            ).fetchall()
+        counts = {"known": 0, "pending": 0, "ignored": 0}
+        for row in rows:
+            counts[str(row["status"])] = int(row["cnt"])
+        counts["total"] = sum(counts.values())
+        return counts
 
     def load_latest_devices(self) -> List[Dict[str, Any]]:
         with self._db() as conn:

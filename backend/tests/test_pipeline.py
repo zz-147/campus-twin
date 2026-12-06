@@ -11,6 +11,7 @@ from app.config import Settings
 from app.detection.rules import DetectionOutcome
 from app.models import Alert, Device, HealthIssue, Host, Link, Topology, TopologyNode
 from app.pipeline import CollectorPipeline, PipelineState
+from app.security import SecurityDetector, SecuritySimulator
 from app.store import Store
 from tests.helpers import ScriptedDriver
 
@@ -581,6 +582,71 @@ class TestDeviceIsolation:
         stats = store.alert_stats()
         assert stats["active"] == 4  # 3 条链路 + 1 条隔离根因
         assert stats["suppressed"] == 3
+
+
+class TestSecurityPipeline:
+    """安全事件接入流水线：新 MAC → 非法接入告警 → 通知。"""
+
+    def test_rogue_host_creates_alert_and_notification(self, tmp_path):
+        from tests.helpers import make_host, make_result as helper_result
+
+        settings = Settings(
+            db_path=str(tmp_path / "campus.db"),
+            driver="netcon",
+            poll_interval=3600.0,
+            simulate_metrics=False,
+            alert_confirm_rounds=1,
+            security_confirm_rounds=1,
+        )
+        store = Store(settings.db_path)
+        store.init_db()
+        clock = lambda: 1793340000.0  # noqa: E731
+        security = SecurityDetector(
+            settings,
+            store,
+            simulator=SecuritySimulator(clock=clock),
+            clock=clock,
+        )
+
+        def result_with(hosts):
+            result = helper_result(hosts=hosts, collected_at=1793340000.0)
+            result.raw_hosts = list(hosts)
+            return result
+
+        known = make_host(
+            host_id="h1", hostname="PC-1", ip="10.0.20.10", mac="00E0.1111.0001"
+        )
+        rogue = make_host(
+            host_id="h2", hostname="ROGUE-PC", ip="10.0.20.99", mac="00E0.2222.0002"
+        )
+        notified: List[Alert] = []
+
+        class Notify:
+            def enqueue(self, alert: Alert) -> bool:
+                notified.append(alert)
+                return True
+
+            def notify_recoveries(self, rows) -> int:
+                return 0
+
+        pipeline = CollectorPipeline(
+            settings=settings,
+            store=store,
+            driver=ScriptedDriver([result_with([known]), result_with([known, rogue])]),
+            security=security,
+            notify=Notify(),
+        )
+
+        async def scenario():
+            await pipeline.poll_once()  # 首轮：建立资产基线
+            await pipeline.poll_once()  # 新 MAC 接入
+
+        run_async(scenario())
+
+        active = store.load_active_alerts()
+        assert [alert.alert_type for alert in active] == ["security_rogue_host"]
+        assert active[0].dedup_key == "security_rogue_host:00E0.2222.0002"
+        assert [alert.alert_type for alert in notified] == ["security_rogue_host"]
 
 
 class TestFlapSuppression:

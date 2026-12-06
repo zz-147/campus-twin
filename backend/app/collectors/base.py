@@ -27,6 +27,9 @@ class CollectResult:
     devices: List[Device] = field(default_factory=list)
     topology: Topology = field(default_factory=Topology)
     hosts: List[Host] = field(default_factory=list)
+    # /host 合并前的原始记录（同 MAC 换 IP 的旧记录、同 IP 多 MAC 的冲突记录都保留），
+    # 供安全检测使用；为空时回退到 hosts。
+    raw_hosts: List[Host] = field(default_factory=list)
     issues: List[HealthIssue] = field(default_factory=list)
     metrics: List[MetricPoint] = field(default_factory=list)
     network_health: Optional[NetworkHealth] = None

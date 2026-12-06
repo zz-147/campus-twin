@@ -91,6 +91,7 @@ from app.ops_report import OpsReportService
 from app.path_trace import PathTraceService
 from app.pipeline import CollectorPipeline, build_drivers, iso_time
 from app.postmortem import PostmortemService
+from app.security import SecurityDetector, SecuritySimulator
 from app.schemas import (
     AlertClearRequest,
     BuildingCreate,
@@ -435,6 +436,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 logger.warning("持久化通知配置非法，回退 env 配置：%s", exc)
         app.state.notify = notify
         await notify.start()
+        # 安全事件：真实信号（非法接入/位置变化/IP 冲突）+ 仿真演练（ARP/DDoS）
+        security_sim = SecuritySimulator()
+        security = SecurityDetector(settings, store, simulator=security_sim)
+        app.state.security_sim = security_sim
+        app.state.security = security
         # 真实运维三件套：维护窗口（抑制通知）→ 故障单（自动建单 / 恢复 / 超时升级）
         # → 变更闭环（预检 → 下发 → 回读验证 → 自动回滚）
         maintenance = MaintenanceService(store)
@@ -457,6 +463,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             notify=notify,
             maintenance=maintenance,
             incidents=incidents,
+            security=security,
         )
         app.state.pipeline = pipeline
         await pipeline.start()
@@ -1440,6 +1447,135 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         simulator.clear_failures()
         logger.info("仿真故障已全部清除（下一轮采集生效）")
         return {"ok": True}
+
+    # ------------------------------------------------------------------ #
+    # 安全事件：真实信号（非法接入/位置变化/IP 冲突）+ 仿真演练（ARP/DDoS）
+    # ------------------------------------------------------------------ #
+    @app.get("/api/security/overview", tags=["security"])
+    def security_overview() -> Dict[str, Any]:
+        """安全资产计数 + 活跃安全事件 + 当前演练事件（只读）。"""
+        store = app.state.store
+        return app.state.security.overview(store.load_active_alerts())
+
+    @app.get("/api/security/assets", tags=["security"])
+    def list_security_assets(
+        status: str = Query(
+            default="all", pattern="^(all|known|pending|ignored)$"
+        ),
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> Dict[str, Any]:
+        items = app.state.store.load_security_assets(status=status)[:limit]
+        return {"count": len(items), "status": status, "items": items}
+
+    @app.post("/api/security/assets/{mac}/confirm", tags=["security"])
+    def confirm_security_asset(
+        mac: str,
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """确认资产：新主机加入白名单 / 接受当前接入位置（审计）。"""
+        try:
+            asset = app.state.security.confirm_asset(mac)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="安全资产不存在：" + mac)
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.asset_confirm",
+            "security:{}".format(mac.upper()),
+            {"status": "known"},
+        )
+        return {"ok": True, "asset": asset}
+
+    @app.post("/api/security/assets/{mac}/ignore", tags=["security"])
+    def ignore_security_asset(
+        mac: str,
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """忽略资产：不再对它的接入/位置变化告警（审计）。"""
+        try:
+            asset = app.state.security.ignore_asset(mac)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="安全资产不存在：" + mac)
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.asset_ignore",
+            "security:{}".format(mac.upper()),
+            {"status": "ignored"},
+        )
+        return {"ok": True, "asset": asset}
+
+    @app.post("/api/debug/security/arp-spoof", tags=["debug"])
+    def inject_security_arp_spoof(
+        payload: Dict[str, Any],
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """注入 ARP 欺骗演练事件（仿真，非真实抓包；PT 无 ARP/DAI 日志）。"""
+        if not app.state.settings.security_simulation_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="安全演练注入已关闭（SECURITY_SIMULATION_ENABLED=false）",
+            )
+        host_ip = str(payload.get("host_ip") or "").strip()
+        fake_mac = str(payload.get("fake_mac") or "").strip()
+        if not host_ip or not fake_mac:
+            raise HTTPException(status_code=422, detail="缺少 host_ip / fake_mac")
+        try:
+            seconds = float(payload.get("seconds") or 300.0)
+            event = app.state.security_sim.inject_arp_spoof(
+                host_ip, fake_mac, seconds=min(max(seconds, 1.0), 86400.0)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.simulate_arp_spoof",
+            "security:{}".format(host_ip),
+            {"fake_mac": fake_mac, "seconds": event.expires_at - time.time()},
+        )
+        return {"ok": True, "event": event.to_dict()}
+
+    @app.post("/api/debug/security/ddos", tags=["debug"])
+    def inject_security_ddos(
+        payload: Dict[str, Any],
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """注入 DDoS 流量异常演练事件（仿真；PT 无接口计数器）。"""
+        if not app.state.settings.security_simulation_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="安全演练注入已关闭（SECURITY_SIMULATION_ENABLED=false）",
+            )
+        device = str(payload.get("device") or "").strip()
+        interface = str(payload.get("interface") or "").strip() or None
+        if not device:
+            raise HTTPException(status_code=422, detail="缺少 device")
+        try:
+            seconds = float(payload.get("seconds") or 300.0)
+            event = app.state.security_sim.inject_ddos(
+                device, interface, seconds=min(max(seconds, 1.0), 86400.0)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.simulate_ddos",
+            "security:{}".format(device),
+            {"interface": interface, "seconds": event.expires_at - time.time()},
+        )
+        return {"ok": True, "event": event.to_dict()}
+
+    @app.post("/api/debug/security/reset", tags=["debug"])
+    def reset_security_simulation(
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """清除全部安全演练事件（告警在下一轮检测自动 cleared）。"""
+        cleared = app.state.security_sim.clear()
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.simulate_reset",
+            "security:simulation",
+            {"cleared": cleared},
+        )
+        return {"ok": True, "cleared": cleared}
 
     # ------------------------------------------------------------------ #
     # W10 路径追踪（NC flow-analysis；缓存 2 分钟）

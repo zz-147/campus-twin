@@ -148,6 +148,18 @@ class Settings:
     # 抑制在它下面。这样多链路同时中断只会产生一个根因（与 Zabbix/NCE 对齐）。
     # 1 = 关闭（保持逐条链路告警）。
     device_isolation_min_links: int = 2
+
+    # ---- 安全事件（Security）----
+    # 非法接入 / 接入位置变化 / IP 冲突：基于 NC /host 的真实 MAC/IP/端口数据。
+    # ARP 欺骗 / DDoS：PT 没有 ARP/DAI 日志与接口计数器，只能做仿真演练，
+    # 事件会明确标注 source=simulator，不冒充真实抓包检测。
+    security_enabled: bool = True
+    # 首次运行把当前 /host 当作资产基线（避免 15 台已知主机一次性变成“非法接入”）。
+    security_asset_autoseed: bool = True
+    # 真实安全事件连续 N 轮成立才告警（防 NC 单轮脏记录）。仿真演练立即触发。
+    security_confirm_rounds: int = 3
+    # 是否允许 /api/debug/security/* 注入 ARP/DDoS 仿真演练事件。
+    security_simulation_enabled: bool = True
     # 目标实体（设备/主机/链路）连续 N 轮不在采集结果里，它的 active 告警判定失效并清除；
     # 默认 12 轮 = 1 分钟。0 = 关闭（在 NC 里删掉设备后，旧告警会永远挂着）。
     orphan_confirm_rounds: int = 12
@@ -361,6 +373,19 @@ class Settings:
                     "DEVICE_ISOLATION_MIN_LINKS",
                     float(cls.device_isolation_min_links),
                 )
+            ),
+            security_enabled=_env_bool("SECURITY_ENABLED", cls.security_enabled),
+            security_asset_autoseed=_env_bool(
+                "SECURITY_ASSET_AUTOSEED", cls.security_asset_autoseed
+            ),
+            security_confirm_rounds=int(
+                _env_float(
+                    "SECURITY_CONFIRM_ROUNDS",
+                    float(cls.security_confirm_rounds),
+                )
+            ),
+            security_simulation_enabled=_env_bool(
+                "SECURITY_SIMULATION_ENABLED", cls.security_simulation_enabled
             ),
             incident_sla_minutes=int(
                 _env_float("INCIDENT_SLA_MINUTES", float(cls.incident_sla_minutes))

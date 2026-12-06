@@ -33,6 +33,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5.5 1.8 6.6 1.8 6.6H4.2S6 14.5 6 9"/><path d="M10.2 20a2.2 2.2 0 0 0 3.6 0"/></svg>
             <span>告警中心</span>
           </button>
+          <button type="button" class="nav-btn" data-view="security" id="nav-security">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.5-2.9 7.6-7 9.5-4.1-1.9-7-5-7-9.5V6z"/><path d="M9.2 12.2l2 2 3.8-3.9"/></svg>
+            <span>安全事件</span>
+          </button>
           <button type="button" class="nav-btn" data-view="incidents" id="nav-incidents">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1.5 1.5 0 0 1 1.5 1.5V19a1 1 0 0 1-1.6.8L12 16.6 7.1 19.8a1 1 0 0 1-1.6-.8V5.5A1.5 1.5 0 0 1 7 4z"/><path d="M9.2 9.2l2 2 3.6-3.6"/></svg>
             <span>故障单</span>
@@ -467,6 +471,59 @@
               <button type="button" class="page-filter" data-alert-state="all">全部</button>
             </div>
             <ul class="page-alert-list" id="alerts-page-list"><li class="table-empty">暂无告警</li></ul>
+          </div>
+        </section>
+
+        <!-- 安全事件：非法接入 / 位置变化 / IP 冲突（真实）+ ARP/DDoS 演练（仿真） -->
+        <section class="page-view" id="view-security" data-page="security">
+          <div class="page-head">
+            <h2>安全事件</h2>
+            <span class="page-sub" id="security-sub">—</span>
+            <button type="button" class="alert-clear-btn" id="btn-security-refresh">刷新</button>
+          </div>
+          <div class="page-body">
+            <div class="security-cards">
+              <div class="security-card"><span>已知资产</span><strong id="sec-known">—</strong></div>
+              <div class="security-card"><span>待确认</span><strong id="sec-pending">—</strong></div>
+              <div class="security-card"><span>活跃安全事件</span><strong id="sec-active">—</strong></div>
+              <div class="security-card"><span>演练事件</span><strong id="sec-sim">—</strong></div>
+            </div>
+
+            <h3 class="security-h3">活跃安全事件</h3>
+            <table class="data-table">
+              <thead>
+                <tr><th>类型</th><th>标题</th><th>级别</th><th>来源</th><th>时间</th></tr>
+              </thead>
+              <tbody id="security-alerts-body">
+                <tr><td colspan="5" class="table-empty">暂无安全事件</td></tr>
+              </tbody>
+            </table>
+
+            <h3 class="security-h3">资产基线</h3>
+            <table class="data-table">
+              <thead>
+                <tr><th>主机</th><th>MAC</th><th>IP</th><th>接入</th><th>状态</th><th>操作</th></tr>
+              </thead>
+              <tbody id="security-assets-body">
+                <tr><td colspan="6" class="table-empty">正在加载资产…</td></tr>
+              </tbody>
+            </table>
+
+            <h3 class="security-h3">安全演练（仿真，非真实抓包）</h3>
+            <div class="security-sim">
+              <label>目标 IP <input id="sec-arp-ip" value="10.0.20.10"></label>
+              <label>伪造 MAC <input id="sec-arp-mac" value="00DE.ADBE.EF01"></label>
+              <button type="button" class="alert-clear-btn" id="btn-sec-arp">注入 ARP 欺骗</button>
+            </div>
+            <div class="security-sim">
+              <label>设备 <input id="sec-ddos-device" value="SW-CORE-A-3650"></label>
+              <label>接口 <input id="sec-ddos-if" value="GigabitEthernet1/0/1"></label>
+              <button type="button" class="alert-clear-btn" id="btn-sec-ddos">注入 DDoS</button>
+              <button type="button" class="alert-clear-btn" id="btn-sec-sim-reset">清除演练</button>
+            </div>
+            <p class="security-note" id="security-note">
+              非法接入 / 位置变化 / IP 冲突来自 NC /host 真实数据；ARP 欺骗 / DDoS 为仿真演练，事件会明确标注。
+            </p>
           </div>
         </section>
 

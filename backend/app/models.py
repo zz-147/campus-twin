@@ -482,10 +482,12 @@ def collapse_same_nic(hosts: Sequence[Host]) -> List[Host]:
     return kept
 
 
-def _same_nic_rank(host: Host) -> Tuple[int, int]:
+def _same_nic_rank(host: Host) -> Tuple[int, int, str]:
     return (
         0 if is_ping_failure(host.ping_status) else 1,
         0 if str(host.id or "").startswith("auto-") else 1,
+        # 两条记录都 ping 成功时（NC 换 IP 后旧地址仍可能有响应），取 lastUpdated 更新的一条
+        str(host.last_updated or ""),
     )
 
 

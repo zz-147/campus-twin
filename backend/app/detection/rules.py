@@ -18,6 +18,8 @@
     device_offline        设备从采集结果消失（端点未失败时）            critical
     health_issue          NC 原生 issue 新增（保留 NC 视角）            critical/warning
     device_online/link_up 一次性信息事件                                info
+    security_*            安全事件（非法接入/位置变化/IP 冲突真实，        见 SecurityDetector
+                          ARP/DDoS 为仿真演练，明确标注 source=simulator）
 
 恢复判定（不依赖 NC issue 清除）：
 - host_down：host pingStatus 恢复 SUCCESS → cleared；
@@ -137,6 +139,46 @@ RULE_CATALOG: List[Dict[str, Any]] = [
         "severity": "warning",
         "recovery": "指标回落到阈值以下（下一轮检测即恢复）",
         "dedup_key": "metric_high:<device_id>:<metric>:<interface or ->",
+    },
+    {
+        "rule_id": "security_rogue_host",
+        "source": "NC GET /host + 安全资产基线（SecurityDetector）",
+        "trigger": "出现不在白名单里的新 MAC（连续 N 轮确认）",
+        "severity": "critical",
+        "recovery": "管理员确认/忽略该资产，或主机离线",
+        "dedup_key": "security_rogue_host:<mac>",
+    },
+    {
+        "rule_id": "security_host_changed",
+        "source": "NC GET /host 与资产基线对比（SecurityDetector）",
+        "trigger": "已知 MAC 的接入设备/端口/IP 与基线不一致",
+        "severity": "warning",
+        "recovery": "恢复原接入位置，或管理员确认新位置",
+        "dedup_key": "security_host_changed:<mac>",
+    },
+    {
+        "rule_id": "security_ip_conflict",
+        "source": "NC GET /host 合并前原始记录（SecurityDetector）",
+        "trigger": "同一 IP 对应多个 MAC（疑似 ARP 欺骗信号）",
+        "severity": "critical",
+        "recovery": "IP/MAC 冲突消失",
+        "dedup_key": "security_ip_conflict:<ip>",
+    },
+    {
+        "rule_id": "security_arp_spoof",
+        "source": "安全演练注入（PT 无 ARP/DAI 日志，非真实抓包）",
+        "trigger": "/api/debug/security/arp-spoof 注入",
+        "severity": "critical",
+        "recovery": "演练事件过期或 /api/debug/security/reset",
+        "dedup_key": "security_arp_spoof:<ip>",
+    },
+    {
+        "rule_id": "security_ddos",
+        "source": "安全演练注入（PT 无接口计数器，非真实流量检测）",
+        "trigger": "/api/debug/security/ddos 注入",
+        "severity": "critical",
+        "recovery": "演练事件过期或 /api/debug/security/reset",
+        "dedup_key": "security_ddos:<device>:<interface or ->",
     },
 ]
 

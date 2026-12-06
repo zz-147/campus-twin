@@ -35,6 +35,7 @@ import { TopologyDesigner } from './ui/topologyDesigner.js';
 import { AiPanel } from './ui/aiPanel.js';
 import { AuditView } from './ui/auditView.js';
 import { ReportView } from './ui/reportView.js';
+import { SecurityView } from './ui/securityView.js';
 import { AuthUI } from './ui/auth.js';
 import { UsersView } from './ui/usersView.js';
 import { NewDevicesBanner } from './ui/newDevices.js';
@@ -75,6 +76,7 @@ let pageViews = null;
 let opsViews = null;
 let auditView = null;
 let reportView = null;
+let securityView = null;
 let authUI = null;
 let usersView = null;
 let topologyDesigner = null;
@@ -147,6 +149,11 @@ function boot() {
   });
   // 运维报表整页：可用率 / 故障单 / 变更 / 告警 / 维护窗口 / 被拒请求，按 24 小时 / 7 天 / 30 天切换
   reportView = new ReportView(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+  });
+  // 安全事件整页：资产基线 / 非法接入 / 位置变化 / IP 冲突 / ARP·DDoS 演练
+  securityView = new SecurityView(document, {
     admin,
     onToast: (message, type) => hud?.toast(message, type),
   });
@@ -689,6 +696,7 @@ function setView(name) {
   if (view === 'inspection') pageViews?.refreshInspection(admin);
   if (view === 'changes') opsViews?.refreshChanges();
   if (view === 'incidents') opsViews?.refreshIncidents();
+  if (view === 'security') securityView?.refresh();
   if (view === 'audit') auditView?.refresh();
   if (view === 'reports') reportView?.refresh();
   if (view === 'users') usersView?.refresh();

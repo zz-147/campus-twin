@@ -50,11 +50,13 @@ def make_host(
     connected_device_id: Optional[str] = None,
     connected_interface: Optional[str] = "Fa0/1",
     last_updated: Optional[str] = None,
+    mac: Optional[str] = None,
 ) -> Host:
     return Host(
         id=host_id,
         hostname=hostname,
         ip=ip,
+        mac=mac,
         ping_status=ping_status,
         connected_device_name=connected_device_name,
         connected_device_id=connected_device_id,

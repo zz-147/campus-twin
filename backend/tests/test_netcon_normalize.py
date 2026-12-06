@@ -300,10 +300,18 @@ class TestRealNetconSamples:
         assert health.source == "netcon"
 
 
-def _nic_record(host_id: str, ip: str, ping: str, mac: Optional[str] = "00E0.B0A6.6CB6", name: str = "PC-TS1") -> Host:
+def _nic_record(
+    host_id: str,
+    ip: str,
+    ping: str,
+    mac: Optional[str] = "00E0.B0A6.6CB6",
+    name: str = "PC-TS1",
+    last_updated: Optional[str] = None,
+) -> Host:
     return Host.from_netcon({
         "id": host_id, "hostName": name, "hostIp": ip, "hostMac": mac, "pingStatus": ping,
         "connectedNetworkDeviceName": "SW-TS-2960", "connectedInterfaceName": "FastEthernet0/1",
+        "lastUpdated": last_updated,
     })
 
 
@@ -318,6 +326,19 @@ class TestCollapseSameNic:
 
         assert collapse_same_nic([stale, other, alive]) == [alive, other]  # 顺序保持
         assert collapse_same_nic([alive, other, stale]) == [alive, other]
+
+    def test_newer_record_wins_when_both_answer(self):
+        """换 IP 后旧地址仍 ping 成功时，用 lastUpdated 更新的记录（2026-12-06 实测）。"""
+        old = _nic_record(
+            "PT-OLD", "192.168.40.21", "SUCCESS",
+            last_updated="2026-11-25 12:18:57",
+        )
+        new = _nic_record(
+            "PT-NEW", "192.168.40.27", "SUCCESS",
+            last_updated="2026-11-26 12:24:27",
+        )
+        assert collapse_same_nic([old, new]) == [new]
+        assert collapse_same_nic([new, old]) == [new]
 
     def test_when_nothing_answers_keep_nc_own_record(self):
         down_auto = _nic_record("auto-1", "192.168.40.21", "FAILURE")

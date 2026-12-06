@@ -517,6 +517,7 @@ class NetconDriver:
             devices=devices,
             topology=topology,
             hosts=hosts,
+            raw_hosts=unique_hosts,
             issues=issues,
             metrics=[],  # NC 不提供计数器，指标由 simulator 生成并标 source=simulator
             network_health=health,

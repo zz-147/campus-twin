@@ -140,6 +140,10 @@ compose 通过 `${VAR:-默认值}` 注入，密钥不落文件；可在根目录
 | `METRIC_ALERT_CONFIRM_ROUNDS` | `3` | 连续 N 轮超阈值才告警（与状态规则的防抖独立） |
 | `FLAP_SUPPRESS_WINDOW_SECONDS` / `FLAP_SUPPRESS_COUNT` | `1800` / `3` | 抖动抑制：同一告警在窗口内恢复达到 N 次后，复发只入库不再通知；`COUNT=0` 关闭 |
 | `DEVICE_ISOLATION_MIN_LINKS` | `2` | 设备隔离聚合：同一设备 ≥N 条链路同时中断且全部链路/全部上联都断时，升级为一条 critical 根因；`1` = 关闭 |
+| `SECURITY_ENABLED` | `true` | 安全事件模块总开关（非法接入 / 位置变化 / IP 冲突 + 演练） |
+| `SECURITY_ASSET_AUTOSEED` | `true` | 首次运行把当前 `/host` 当作资产基线；关掉后所有主机首次出现都会进“待确认” |
+| `SECURITY_CONFIRM_ROUNDS` | `3` | 真实安全事件连续 N 轮成立才告警（仿真演练立即触发） |
+| `SECURITY_SIMULATION_ENABLED` | `true` | 是否允许 `/api/debug/security/*` 注入 ARP/DDoS 演练事件 |
 | `API_TOKEN` | 空 | 服务调用令牌（MCP / CLI 等对后端的写请求）；开登录门禁又要 AI 执行写动作时必配 |
 | `BACKEND_API_TOKEN` | 空 | 仅无登录态服务调用（MCP / CLI / 定时任务）需要：Agent 调后端时携带，与 backend 的 `API_TOKEN` 同值；浏览器里的 AI 用当前登录用户的会话（身份委托），不需要它 |
 | `AGENT_API_TOKEN` | 空 | 可选：Agent 自身的入站门禁（开启后前端 `/api/chat` 也要带 `X-API-Token`） |
