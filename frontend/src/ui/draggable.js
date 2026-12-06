@@ -28,6 +28,15 @@ export function makeDraggable(el, handle, { storageKey = null, disabled = null }
     return [Math.min(Math.max(left, minLeft), maxLeft), Math.min(Math.max(top, minTop), maxTop)];
   };
 
+  /** 写入 left/top 并清掉 right/bottom/inset，避免 CSS 定位互相拉扯。 */
+  const applyPos = (left, top) => {
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.style.right = 'auto';
+    el.style.bottom = 'auto';
+    el.style.inset = 'auto';
+  };
+
   const reset = () => {
     el.style.left = '';
     el.style.top = '';
