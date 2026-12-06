@@ -1,19 +1,17 @@
 /**
- * 身份凭据：登录会话（Bearer）与服务令牌（X-API-Token）。
+ * 身份凭据：登录会话（Bearer）。
  *
- * 两种凭据并存，用途不同：
- * - **登录会话**：浏览器里用用户名 / 口令登录后，后端签发 HMAC 令牌；存 localStorage，
- *   所有写请求带 `Authorization: Bearer <token>`。会话自带角色，能通过管理员校验；
- * - **服务令牌**：部署时配置的 API_TOKEN，前端在控制台执行一次
- *   `localStorage.setItem('api_token', '<令牌>')` 后自动携带 `X-API-Token`；
- *   它只是"服务对服务"的凭据，不能管理账号（后端明确拒绝）。
+ * 浏览器用用户名 / 口令登录后，后端签发 HMAC 令牌存 localStorage；
+ * 所有写请求（后端 + Agent）带 `Authorization: Bearer <token>`。
  *
- * 两种都没有时，写请求在默认配置（AUTH_REQUIRED=true）下会被后端拒绝 401，
- * 页面会弹出登录框；GET 只读请求不受影响。
+ * Agent 侧收到 Authorization 后通过 contextvar 透传给后端做实际权限校验
+ * （身份委托），因此前端不需要也不应该再部署 X-API-Token 之类的服务令牌。
+ *
+ * 没有登录会话时，默认配置（AUTH_REQUIRED=true）下写请求会被后端拒绝 401，
+ * 页面弹出登录框；GET 只读请求不受影响。
  */
 
 const SESSION_KEY = 'campus_session';
-const API_TOKEN_KEY = 'api_token';
 
 function readStorage(key) {
   try {
@@ -107,25 +105,14 @@ function notifyChanged() {
 }
 
 // --------------------------------------------------------------------------- //
-// 服务令牌（兼容旧部署）
-// --------------------------------------------------------------------------- //
-/** 读取本地保存的服务令牌；localStorage 不可用（隐私模式等）时返回空串。 */
-export function apiToken() {
-  return readStorage(API_TOKEN_KEY);
-}
-
-// --------------------------------------------------------------------------- //
 // 请求头
 // --------------------------------------------------------------------------- //
 /**
- * 身份请求头：有登录会话带 Bearer，有服务令牌带 X-API-Token（可同时存在）。
- * 供所有需要鉴权的请求（写操作、账号接口、导出）复用。
+ * 身份请求头：仅带登录会话的 Bearer（身份委托已完成）。
+ * 供所有需要鉴权的请求（写操作、账号接口、导出、Agent 对话/确认）复用。
+ * Agent 侧从 Authorization 提取用户会话透传给后端，后端按真实角色校验。
  */
 export function authHeaders() {
-  const headers = {};
   const token = getSession()?.token;
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const legacy = apiToken();
-  if (legacy) headers['X-API-Token'] = legacy;
-  return headers;
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
