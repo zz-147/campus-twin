@@ -294,7 +294,8 @@ class TestAlertDependencySuppression:
         pipeline, store = self._make_pipeline(tmp_path)
         assert pipeline._state is not None
         pipeline._state.hosts = {
-            "h1": Host(id="h1", hostname="PC-JX1", connected_device_id="sw3"),
+            # PT 的 /host 常不返回 connectedDeviceId，这里刻意只给设备名，验证反查
+            "h1": Host(id="h1", hostname="PC-JX1", connected_device_name="SW3"),
         }
         store.save_alert_events(self._alerts(
             ("device_unreachable", "device_unreachable:sw2", "sw2", None),

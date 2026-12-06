@@ -685,10 +685,14 @@ class CollectorPipeline:
                 if device.hostname:
                     name_to_device[str(device.hostname)] = device_id
             for host_id, host in state.hosts.items():
-                if host.connected_device_id:
-                    name_to_device[host_id] = host.connected_device_id
+                # PT 的 /host 不一定返回 connectedDeviceId，用接入设备名反查
+                device_id = host.connected_device_id
+                if not device_id and host.connected_device_name:
+                    device_id = name_to_device.get(str(host.connected_device_name))
+                if device_id:
+                    name_to_device[host_id] = device_id
                     if host.hostname:
-                        name_to_device[str(host.hostname)] = host.connected_device_id
+                        name_to_device[str(host.hostname)] = device_id
 
         device_root_keys = set(root_device_alerts.values())
         link_root_keys = set(root_link_alerts.values())
