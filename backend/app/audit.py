@@ -25,6 +25,8 @@ ACTION_LABELS: Dict[str, str] = {
     "incident.note": "故障单备注",
     "incident.resolve": "标记故障单已解决",
     "incident.close": "关闭故障单",
+    "incident.postmortem.save": "保存故障复盘",
+    "incident.postmortem.draft": "生成复盘 AI 草稿",
     "change.apply": "下发网络级设置",
     "change.onboard": "设备纳管",
     "change.verify": "变更回读验证",

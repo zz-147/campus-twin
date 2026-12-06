@@ -27,7 +27,7 @@
 - ``POST /api/scene/buildings`` 等    场景写操作（X-Operator + 审计 + version++）
 - ``POST /api/debug/simulator/*``    仿真故障注入（仅仿真模式，用于演示/联调）
 - ``/api/changes/*``                 真实运维 · 变更闭环（能力查询 / 下发网络级设置 / 纳管 / 回滚 / 历史）
-- ``/api/incidents/*``               真实运维 · 故障单（自动建单 / 认领 / 分派 / 解决 / 关闭 / MTTA、MTTR）
+- ``/api/incidents/*``               真实运维 · 故障单（自动建单 / 认领 / 分派 / 解决 / 关闭 / MTTA、MTTR / 复盘）
 - ``/api/maintenance-windows``       真实运维 · 维护窗口（期间告警不通知、不建单）
                                      （以上三组端点实现在 app/api_ops.py）
 - ``WS   /ws``                       连接即推一份全量快照，之后每轮推快照 + 增量告警
@@ -87,6 +87,7 @@ from app.nc_changes import ChangeService
 from app.notify import NotifyConfigError, NotifyService
 from app.path_trace import PathTraceService
 from app.pipeline import CollectorPipeline, build_drivers, iso_time
+from app.postmortem import PostmortemService
 from app.schemas import (
     AlertClearRequest,
     BuildingCreate,
@@ -433,6 +434,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         app.state.maintenance = maintenance
         app.state.incidents = incidents
         app.state.changes = changes
+        # 故障复盘：事实由平台数据汇总；"判断"部分的 AI 草稿走 Agent 摘要服务，拿不到就用规则模板
+        app.state.postmortem = PostmortemService(
+            store, incidents, summary_client=SummaryClient.from_settings(settings)
+        )
         pipeline = CollectorPipeline(
             settings=settings,
             store=store,

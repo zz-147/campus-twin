@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 
 from app.incidents import (
     IncidentError,
@@ -27,6 +27,7 @@ from app.incidents import (
 )
 from app.maintenance import MaintenanceService, REPEAT_LABELS, WindowError
 from app.nc_changes import ChangeError, ChangeService
+from app.postmortem import PostmortemError
 from app.schemas import (
     IncidentAckRequest,
     IncidentAssignRequest,
@@ -35,6 +36,7 @@ from app.schemas import (
     MaintenanceWindowRequest,
     NetworkSettingsChangeRequest,
     OnboardDeviceRequest,
+    PostmortemSaveRequest,
 )
 
 router = APIRouter(tags=["ops"])
@@ -332,6 +334,78 @@ async def add_incident_note(
         _rejected(request, operator, "incident.note", exc)
         _raise(exc)
     return {}
+
+
+# --------------------------------------------------------------------------- #
+# 故障复盘
+# --------------------------------------------------------------------------- #
+@router.get("/api/incidents/{incident_id}/postmortem")
+async def get_postmortem(request: Request, incident_id: int) -> Dict[str, Any]:
+    """复盘文档：``facts``（事实，由平台数据现算）+ ``review``（判断，人工确认后保存）。
+
+    只有已解决 / 已关闭的故障单能复盘；没解决的单先看时间线。
+    """
+    try:
+        return _service(request, "postmortem").document(incident_id)
+    except (PostmortemError, IncidentError) as exc:
+        _raise(exc)
+    return {}
+
+
+@router.post("/api/incidents/{incident_id}/postmortem")
+async def save_postmortem(
+    request: Request,
+    incident_id: int,
+    body: PostmortemSaveRequest,
+    x_operator: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """保存复盘的"判断"部分（只传要改的字段也行）；写时间线和审计，返回完整文档。"""
+    operator = _operator(x_operator)
+    try:
+        return _service(request, "postmortem").save(
+            incident_id, patch=body.model_dump(exclude_unset=True), operator=operator
+        )
+    except (PostmortemError, IncidentError) as exc:
+        _rejected(request, operator, "incident.postmortem.save", exc)
+        _raise(exc)
+    return {}
+
+
+@router.post("/api/incidents/{incident_id}/postmortem/draft")
+async def draft_postmortem(
+    request: Request,
+    incident_id: int,
+    x_operator: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    """生成复盘草稿（不保存）：大模型给不出合格结果时用规则模板，``engine`` 说明来源。"""
+    operator = _operator(x_operator)
+    try:
+        draft = await _service(request, "postmortem").draft(incident_id)
+    except (PostmortemError, IncidentError) as exc:
+        _rejected(request, operator, "incident.postmortem.draft", exc)
+        _raise(exc)
+    # 出草稿会调用大模型，留痕便于核对用量
+    request.app.state.store.add_audit(
+        operator, "incident.postmortem.draft", "incident:{}".format(incident_id),
+        {"engine": draft.get("engine")},
+    )
+    return draft
+
+
+@router.get("/api/incidents/{incident_id}/postmortem/export.md")
+async def export_postmortem(request: Request, incident_id: int) -> Response:
+    """复盘导出为 Markdown 文件。"""
+    try:
+        content = _service(request, "postmortem").markdown(incident_id)
+    except (PostmortemError, IncidentError) as exc:
+        _raise(exc)
+    return Response(
+        content=content or "",
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": "attachment; filename=postmortem-{}.md".format(incident_id),
+        },
+    )
 
 
 # --------------------------------------------------------------------------- #

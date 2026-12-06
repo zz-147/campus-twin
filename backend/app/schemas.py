@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -142,6 +142,31 @@ class IncidentNoteRequest(BaseModel):
     """POST /api/incidents/{id}/notes、/resolve、/close 请求体。"""
 
     note: str = Field(default="", max_length=1000)
+
+
+class PostmortemItemRequest(BaseModel):
+    """复盘改进项的一条。"""
+
+    text: str = Field(min_length=1, max_length=200)
+    done: bool = False
+
+
+class PostmortemAiRequest(BaseModel):
+    """这份结论是否基于 AI 草稿：只记来源，便于事后区分人工撰写与模型生成。"""
+
+    engine: Literal["llm", "template"] = "llm"
+    generated_at: Optional[float] = None
+
+
+class PostmortemSaveRequest(BaseModel):
+    """POST /api/incidents/{id}/postmortem 请求体：只传要改的字段，没传的沿用已保存的值。"""
+
+    category: Optional[str] = Field(default=None, max_length=32)
+    root_cause: Optional[str] = Field(default=None, max_length=2100)
+    what_went_well: Optional[str] = Field(default=None, max_length=2100)
+    what_went_wrong: Optional[str] = Field(default=None, max_length=2100)
+    action_items: Optional[List[PostmortemItemRequest]] = None
+    ai: Optional[PostmortemAiRequest] = None
 
 
 class MaintenanceWindowRequest(BaseModel):

@@ -69,7 +69,7 @@ from app.agent.roles.orchestrator import (
     ProviderUnavailableError,
 )
 from app.agent.routing import ROUTE_RULE_NAMES
-from app.agent.summarizer import summarize_alert, summarize_inspection
+from app.agent.summarizer import summarize_alert, summarize_inspection, summarize_postmortem
 from app.agent.streaming import stream_chat, streaming_health
 from app.agent.tools import ALL_TOOL_NAMES, DIAGNOSIS_TOOL_NAMES, OpsToolkit
 from app.config import AgentSettings
@@ -637,10 +637,12 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
     # ------------------------------------------------------------------ #
     @app.post("/api/summarize", tags=["meta"])
     def summarize(payload: Dict[str, Any]) -> Dict[str, Any]:
-        """生成运维事件摘要。``kind``: alert（根因 + 建议一句话）或 inspection（结论 + 风险 + 建议）。
+        """生成运维事件摘要。``kind``: alert（根因 + 建议一句话）、inspection（结论 + 风险 + 建议）、
+        postmortem（已解决故障单的复盘草稿）。
 
-        永远返回 200 + 摘要（LLM 失败自动降级模板），调用方（后端通知链路）
-        无需处理摘要失败——拿不到再降级为不带 AI 段的卡片。
+        alert / inspection 永远返回 200 + 摘要（LLM 失败自动降级模板），调用方（后端通知链路）
+        无需处理摘要失败——拿不到再降级为不带 AI 段的卡片。postmortem 只做大模型这一路：
+        给不出合格结果时返回 engine="none" 且字段为空，由后端改用规则模板。
         """
         kind = str(payload.get("kind") or "alert")
         data = payload.get("data")
@@ -648,8 +650,10 @@ def create_app(settings: Optional[AgentSettings] = None) -> FastAPI:
             data = {}
         if kind == "inspection":
             return summarize_inspection(data, provider=app.state.provider)
+        if kind == "postmortem":
+            return summarize_postmortem(data, provider=app.state.provider)
         if kind != "alert":
-            raise HTTPException(status_code=400, detail="kind 只支持 alert / inspection")
+            raise HTTPException(status_code=400, detail="kind 只支持 alert / inspection / postmortem")
         result = summarize_alert(
             {
                 "alert_type": data.get("alert_type") or data.get("rule"),

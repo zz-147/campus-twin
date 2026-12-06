@@ -62,6 +62,7 @@ EVENT_LABELS = {
     "escalated": "超时升级",
     "sla_breached": "SLA 违约",
     "clock_paused": "计时顺延",
+    "postmortem_saved": "保存复盘",
 }
 OPEN_STATES = ("open", "acknowledged")
 # 两轮成功采集之间超出这个间隔才算"平台没在采"（实际阈值还与采集周期挂钩，见 gap_tolerance_seconds）
@@ -435,6 +436,14 @@ class IncidentService:
             incident_id, timeline=self._event(incident, "note", operator, note[:1000])
         )
         self.store.add_audit(operator, "incident.note", "incident:{}".format(incident_id), {"note": note[:200]})
+        return self.get(incident_id)
+
+    def record_event(self, incident_id: int, *, event: str, operator: str, detail: str) -> Dict[str, Any]:
+        """往时间线追加一条事件（复盘保存这类"发生在故障单之外"的动作用它留痕）。"""
+        incident = self._get(incident_id)
+        self.store.update_incident(
+            incident_id, timeline=self._event(incident, event, operator, _text(detail)[:300])
+        )
         return self.get(incident_id)
 
     # ------------------------------------------------------------------ #

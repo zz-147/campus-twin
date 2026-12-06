@@ -315,3 +315,116 @@ def _parse_inspection_json(text: str) -> Optional[Dict[str, Any]]:
         return [str(item).strip()[:120] for item in items if str(item).strip()][:5]
 
     return {"summary": summary[:300], "risks": lines("risks"), "actions": lines("actions")}
+
+
+# --------------------------------------------------------------------------- #
+# 故障复盘草稿
+# --------------------------------------------------------------------------- #
+#: 与后端 app/postmortem.py 的 POSTMORTEM_CATEGORIES 保持一致
+_POSTMORTEM_CATEGORIES = ("network", "device", "config", "human", "external", "unknown")
+_POSTMORTEM_SYSTEM = (
+    "你是校园网运维助手，正在为一张已解决的故障单写复盘草稿。这是无责复盘：只谈过程和改进，不追究个人。"
+    "只依据给出的事实：事实不足以确定根因时写明“待确认”并给出下一步排查方向，不要编造没有出现过的设备、"
+    "命令或原因。只输出一个 JSON 对象，不要任何其它文字，字段如下："
+    "category（network / device / config / human / external / unknown 之一）；"
+    "root_cause（不超过 150 字）；"
+    "what_went_well（这次处置做得好的地方，不超过 150 字，没有就留空字符串）；"
+    "what_went_wrong（可以改进的地方，不超过 150 字，没有就留空字符串）；"
+    "action_items（字符串数组，最多 5 条，每条不超过 60 字，要具体可执行）。"
+)
+
+
+def summarize_postmortem(
+    data: Dict[str, Any],
+    provider: Optional[Any] = None,
+    kb_top_k: int = 2,
+) -> Dict[str, Any]:
+    """已解决故障单的复盘草稿：类别 / 根因 / 做得好的 / 待改进的 / 改进项。
+
+    这里只做大模型这一路。事实由后端从平台数据汇总好传进来，规则模板兜底也在后端
+    （它才拿得到全部事实）。provider 不可用、是 mock、或模型输出不合格时返回
+    ``engine="none"`` 且各字段为空，后端据此改用自己的规则模板。
+    """
+    started = time.perf_counter()
+    data = data if isinstance(data, dict) else {}
+    result: Dict[str, Any] = {
+        "summary": "", "root_cause": "", "category": "",
+        "what_went_well": "", "what_went_wrong": "", "action_items": [], "engine": "none",
+    }
+    citations: List[Dict[str, Any]] = []
+    kb_context = ""
+    try:
+        query = "故障复盘 {} {}".format(data.get("alert_type") or "", data.get("alert_title") or "")
+        for hit in kb_search(query, top_k=kb_top_k):
+            citations.append({
+                "id": str(hit.get("id") or ""),
+                "title": str(hit.get("title") or ""),
+            })
+            kb_context += "\n[%s] %s: %s" % (
+                hit.get("title", ""), hit.get("section", ""), str(hit.get("text", ""))[:220],
+            )
+    except Exception:  # noqa: BLE001 - KB 检索失败不影响草稿
+        kb_context = ""
+
+    if provider is not None:
+        try:
+            info = provider.info()
+            if getattr(info, "provider", "") not in ("", "mock"):
+                parsed = _llm_postmortem(provider, data, kb_context)
+                if parsed:
+                    result.update(parsed)
+                    result["summary"] = "复盘草稿已生成（大模型）"
+                    result["engine"] = "llm"
+        except Exception:  # noqa: BLE001 - LLM 失败由后端的规则模板兜底
+            pass
+
+    result.update({
+        "citations": citations,
+        "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+    })
+    return result
+
+
+def _llm_postmortem(
+    provider: Any, data: Dict[str, Any], kb_context: str
+) -> Optional[Dict[str, Any]]:
+    """LLM 写复盘草稿（要求回 JSON）；输出不合格时返回 None。"""
+    compact = json.dumps(data, ensure_ascii=False, default=str)[:2400]
+    message = provider.chat(
+        [
+            {"role": "system", "content": _POSTMORTEM_SYSTEM},
+            {"role": "user", "content": "故障事实：{}\n知识库要点：{}".format(
+                compact, kb_context or "（无命中）"
+            )},
+        ],
+        tools=None,
+    )
+    return _parse_postmortem_json(str(getattr(message, "content", "") or ""))
+
+
+def _parse_postmortem_json(text: str) -> Optional[Dict[str, Any]]:
+    """解析并校验模型返回的复盘 JSON：类别只认约定值，文本裁剪，改进项最多 5 条。"""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    parsed: Dict[str, Any] = {"root_cause": "", "what_went_well": "", "what_went_wrong": "", "action_items": []}
+    for key in ("root_cause", "what_went_well", "what_went_wrong"):
+        parsed[key] = str(data.get(key) or "").strip()[:600]
+    category = str(data.get("category") or "").strip().lower()
+    parsed["category"] = category if category in _POSTMORTEM_CATEGORIES else ""
+    items = data.get("action_items")
+    if isinstance(items, str):
+        items = [items]
+    if isinstance(items, list):
+        parsed["action_items"] = [str(item).strip()[:120] for item in items if str(item).strip()][:5]
+    # 一个有效字段都没有就当失败
+    if not any(parsed[key] for key in ("root_cause", "what_went_well", "what_went_wrong", "category", "action_items")):
+        return None
+    return parsed

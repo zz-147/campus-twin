@@ -177,7 +177,7 @@ class TestMigrationV3ToV4:
         assert rows[0]["silenced_at"] is None
         meta = store.stats()["meta"]
         assert meta.get("schema_version") == str(SCHEMA_VERSION)
-        assert SCHEMA_VERSION == 6
+        assert SCHEMA_VERSION == 7
 
         # v5 新增的三张运维表也一并建好（变更记录 / 故障单 / 维护窗口）
         stats = store.stats()
@@ -232,14 +232,50 @@ class TestMigrationV5ToV6:
         # 计时起点回填为建单时刻：存量故障单升级后不会被追溯判超时
         assert row["clock_at"] == 1793340000.0 == row["opened_at"]
         assert row["status"] == "open"
-        assert store.stats()["meta"].get("schema_version") == "6"
+        assert store.stats()["meta"].get("schema_version") == "7"
         # 最近一次入库时刻能读出来（给重启后判断采集中断用）
         assert store.last_snapshot_at() == 1793340000.0
         assert store.update_incident(row["id"], clock_at=1793340060.0)["clock_at"] == 1793340060.0
 
 
 def test_schema_version_constant():
-    assert SCHEMA_VERSION == 6
+    assert SCHEMA_VERSION == 7
+
+
+class TestMigrationV6ToV7:
+    def test_v6_to_v7_adds_postmortem_column_without_touching_old_rows(self, tmp_path):
+        """v6 形态的库：故障单表有 clock_at、没有 postmortem 列。"""
+        db_path = str(tmp_path / "v6.db")
+        conn = sqlite3.connect(db_path)
+        conn.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO meta(key, value) VALUES('schema_version', '6');
+            CREATE TABLE incidents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dedup_key TEXT, title TEXT NOT NULL, severity TEXT NOT NULL,
+                status TEXT NOT NULL, alert_type TEXT, device_id TEXT,
+                opened_at REAL NOT NULL, clock_at REAL, acknowledged_at REAL,
+                resolved_at REAL, closed_at REAL, assignee TEXT, sla_minutes INTEGER,
+                escalation_level INTEGER NOT NULL DEFAULT 0, escalated_at REAL,
+                sla_breached_at REAL, resolution TEXT, timeline TEXT NOT NULL
+            );
+            INSERT INTO incidents(dedup_key, title, severity, status, opened_at, clock_at, resolved_at, timeline)
+            VALUES('host_down:old', '旧故障单', 'critical', 'resolved',
+                   1793340000.0, 1793340000.0, 1793340100.0, '[]');
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        store = Store(db_path)
+        store.init_db()
+        row = store.load_incidents()[0]
+        assert row["postmortem"] is None  # 老单没有复盘
+        assert row["clock_at"] == 1793340000.0
+        saved = store.update_incident(row["id"], postmortem={"category": "network", "action_items": []})
+        assert saved["postmortem"] == {"category": "network", "action_items": []}
+        assert store.get_incident(row["id"])["postmortem"]["category"] == "network"
 
 
 def test_last_snapshot_at_is_none_on_fresh_database(tmp_path):

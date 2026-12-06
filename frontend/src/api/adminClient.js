@@ -303,6 +303,29 @@ export class AdminClient {
     return this._request('/api/incidents', { method: 'POST', body: payload });
   }
 
+  // ---- 故障复盘（只有已解决 / 已关闭的单能复盘）----
+  /** 复盘文档：{incident, facts（事实，后端现算）, review（判断）, categories} */
+  fetchPostmortem(incidentId) {
+    return this._request(`/api/incidents/${encodeURIComponent(incidentId)}/postmortem`);
+  }
+
+  /** 保存复盘的“判断”部分，返回完整文档 */
+  savePostmortem(incidentId, review) {
+    return this._request(`/api/incidents/${encodeURIComponent(incidentId)}/postmortem`, {
+      method: 'POST',
+      body: review,
+    });
+  }
+
+  /** 生成复盘草稿（不保存）：{category, root_cause, what_went_well, what_went_wrong, action_items, engine, generated_at} */
+  draftPostmortem(incidentId) {
+    return this._request(`/api/incidents/${encodeURIComponent(incidentId)}/postmortem/draft`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 30000, // 会调用大模型，比普通请求慢
+    });
+  }
+
   closeResolvedIncidents() {
     return this._request('/api/incidents/close-resolved', { method: 'POST', body: {} });
   }

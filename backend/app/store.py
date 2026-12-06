@@ -38,7 +38,7 @@ from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
 
 logger = logging.getLogger("campus_twin.store")
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS device_snapshots (
@@ -188,7 +188,9 @@ CREATE TABLE IF NOT EXISTS incidents (
     escalated_at     REAL,
     sla_breached_at  REAL,
     resolution       TEXT,
-    timeline         TEXT NOT NULL
+    timeline         TEXT NOT NULL,
+    -- 复盘里由人确认的"判断"部分（类别 / 根因 / 改进项…，JSON）；事实部分每次读取时现算，不落库
+    postmortem       TEXT
 );
 
 -- 真实运维 · 维护窗口：窗口内匹配对象的告警只记录、不通知、不建故障单
@@ -400,6 +402,10 @@ class Store:
         if "clock_at" not in incident_columns:
             conn.execute("ALTER TABLE incidents ADD COLUMN clock_at REAL")
         conn.execute("UPDATE incidents SET clock_at=opened_at WHERE clock_at IS NULL")
+
+        # v6 -> v7：故障单增加复盘列 postmortem（JSON，可空；老单没有复盘就是 NULL）
+        if "postmortem" not in incident_columns:
+            conn.execute("ALTER TABLE incidents ADD COLUMN postmortem TEXT")
 
     def _backfill_metric_speed(self, conn: sqlite3.Connection) -> None:
         """迁移回填：用最近拓扑快照为历史指标补 speed_bps，并钳制越界旧值。
@@ -1379,13 +1385,13 @@ class Store:
         """更新故障单（timeline 传完整列表）。"""
         allowed = (
             "status", "acknowledged_at", "resolved_at", "closed_at", "assignee", "clock_at",
-            "escalation_level", "escalated_at", "sla_breached_at", "resolution", "timeline",
+            "escalation_level", "escalated_at", "sla_breached_at", "resolution", "timeline", "postmortem",
         )
         updates = {key: value for key, value in fields.items() if key in allowed}
         if updates:
             assignments = ", ".join("{}=?".format(key) for key in updates)
             values = [
-                _json_text(value) if key == "timeline" else value
+                _json_text(value) if key in ("timeline", "postmortem") else value
                 for key, value in updates.items()
             ]
             with self._db() as conn:
@@ -1438,6 +1444,55 @@ class Store:
         if incident.get("status") != "closed":
             return incident
         return incident if float(incident.get("opened_at") or 0) >= float(observed_at) - 1.0 else None
+
+    # ------------------------------------------------------------------ #
+    # 真实运维：故障复盘要用到的关联记录（只读）
+    # ------------------------------------------------------------------ #
+    def alerts_for_postmortem(
+        self,
+        dedup_key: Optional[str],
+        device_id: Optional[str],
+        *,
+        since: float,
+        until: float,
+        limit: int = 30,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """复盘用的关联告警，都按时间正序、不含已软删除的记录。
+
+        - ``own``：同一告警（同 dedup_key）近 30 天的历次发生，用来看"是不是老毛病"；
+        - ``related``：同一设备在故障窗口内出现的其它告警（伴生现象）。
+        """
+        cap = max(1, min(int(limit), 200))
+        own: List[Dict[str, Any]] = []
+        if dedup_key:
+            with self._db() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM alerts WHERE dedup_key=? AND created_at>=? AND deleted_at IS NULL "
+                    "ORDER BY created_at, id LIMIT ?",
+                    (dedup_key, float(until) - 30 * 86400.0, cap),
+                ).fetchall()
+            own = [dict(row) for row in rows]
+        related: List[Dict[str, Any]] = []
+        if device_id:
+            with self._db() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM alerts WHERE device_id=? AND created_at>=? AND created_at<=? "
+                    "AND deleted_at IS NULL AND (dedup_key IS NULL OR dedup_key<>?) "
+                    "ORDER BY created_at, id LIMIT ?",
+                    (device_id, float(since), float(until), dedup_key or "", cap),
+                ).fetchall()
+            related = [dict(row) for row in rows]
+        return {"own": own, "related": related}
+
+    def changes_in_window(self, since: float, until: float, limit: int = 20) -> List[Dict[str, Any]]:
+        """指定时间内执行过的变更（时间正序）。复盘用来看"故障发生前刚改过什么"。"""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM change_records WHERE created_at>=? AND created_at<=? "
+                "ORDER BY created_at, id LIMIT ?",
+                (float(since), float(until), max(1, min(int(limit), 100))),
+            ).fetchall()
+        return [_row_to_change(row) for row in rows]
 
     # ------------------------------------------------------------------ #
     # 真实运维：维护窗口
@@ -1566,6 +1621,7 @@ def _row_to_change(row: sqlite3.Row) -> Dict[str, Any]:
 def _row_to_incident(row: sqlite3.Row) -> Dict[str, Any]:
     item = dict(row)
     item["timeline"] = _json_loads(item.get("timeline"), [])
+    item["postmortem"] = _json_loads(item.get("postmortem"), None)
     return item
 
 

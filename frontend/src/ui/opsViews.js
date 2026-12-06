@@ -1,14 +1,16 @@
 /**
- * 真实运维整页视图：变更管理（下发 → 回读验证 → 回滚）/ 故障单（含维护窗口）。
+ * 真实运维整页视图：变更管理（下发 → 回读验证 → 回滚）/ 故障单（含维护窗口、故障复盘）。
  *
  * - 数据全部来自后端 /api/changes*、/api/incidents*、/api/maintenance-windows，
  *   只在对应视图激活时拉取，不跟随 5 秒快照刷新；
  * - 写操作一律经 confirmDialog 二次确认：会改到真实网络的（下发 / 回滚 / 纳管）
  *   用红色危险样式，并在确认框里列出逐项改动；
  * - 网络级设置表单按后端返回的 schema 渲染，只提交用户改动过的字段
- *   （NC 的 PUT 是合并语义，提交没改的字段等于白白扩大变更面）。
+ *   （NC 的 PUT 是合并语义，提交没改的字段等于白白扩大变更面）；
+ * - 已解决 / 已关闭的故障单可以展开复盘面板（见 ui/postmortem.js）。
  */
 import { confirmDialog } from './dialog.js';
+import { PostmortemPanel } from './postmortem.js';
 
 const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (ch) => ({
@@ -91,6 +93,9 @@ export class OpsViews {
     this.incidentMetrics = {};
     this.incidentFilter = 'open,acknowledged';
     this.expandedIncidentId = null;
+    // 正在展开复盘面板的故障单；面板实例跨重绘复用，表单里没保存的内容不会丢
+    this.postmortemId = null;
+    this.postmortemPanel = null;
     this.windows = [];
     this.busy = false;
 
@@ -565,8 +570,30 @@ export class OpsViews {
           <span class="page-sub">窗口内告警照常入库，只是不通知、不自动建单；结束后仍在活跃的告警会自动建单</span>
           <button type="button" class="btn mini primary" data-ops="window-new">+ 新建窗口</button>
         </div>
-        ${this._renderWindows()}
+          ${this._renderWindows()}
       </section>`;
+    this._mountPostmortem();
+  }
+
+  /** 把复盘面板挂到当前展开的那一行下面（列表每重绘一次都要重新挂） */
+  _mountPostmortem() {
+    const host = this.el.incidentsBody?.querySelector('[data-postmortem]');
+    if (!host) {
+      this.postmortemPanel = null;
+      return;
+    }
+    const id = Number(host.dataset.postmortem);
+    if (!this.postmortemPanel || this.postmortemPanel.incidentId !== id) {
+      this.postmortemPanel = new PostmortemPanel({
+        admin: this.admin,
+        incidentId: id,
+        deviceName: this.deviceName,
+        onToast: (message, type) => this.onToast?.(message, type),
+        // 保存后重拉列表：时间线多了「保存复盘」；重绘后本面板会被重新挂回去
+        onSaved: () => this.refreshIncidents(),
+      });
+    }
+    this.postmortemPanel.mount(host);
   }
 
   _renderIncidentTable() {
@@ -593,6 +620,11 @@ export class OpsViews {
       ].join('');
       const escalation = Number(incident.escalation_level || 0) > 0 ? ` <small class="ops-error">第 ${esc(incident.escalation_level)} 级升级</small>` : '';
       const expanded = this.expandedIncidentId === id;
+      const reviewable = incident.status === 'resolved' || incident.status === 'closed';
+      const reviewing = this.postmortemId === id;
+      const postmortemButton = reviewable
+        ? `<button type="button" class="btn mini ${reviewing ? 'primary' : ''}" data-ops="incident-postmortem" data-id="${esc(id)}">复盘</button>`
+        : '';
       // device_id 是 NC 的设备 UUID，界面上换成主机名
       const device = incident.device_id
         ? String(this.deviceName?.(incident.device_id) || incident.device_id)
@@ -604,13 +636,16 @@ export class OpsViews {
           <td><span class="badge-cell ${status.cls}">${status.label}</span>${escalation}</td>
           <td>${esc(incident.assignee || '未分派')}</td>
           <td class="${breached ? 'ops-error' : ''}">${esc(sla)}<small class="ops-muted"> / 已用时 ${minutes(incident.age_minutes)}</small></td>
-          <td class="ops-actions-cell">${actions}</td>
+          <td class="ops-actions-cell">${actions}${postmortemButton}</td>
         </tr>
         ${expanded ? `<tr class="ops-detail-row"><td colspan="7">
           <ul class="ops-timeline">${(incident.timeline || []).map((item) => `<li>${esc(fmtDateTime(item.at))} · ${esc(item.label || item.event)}${
             item.operator && item.operator !== 'web-ui' ? ` <small class="ops-muted">（${esc(SOURCE_LABELS[item.operator] || item.operator)}）</small>` : ''
           }${item.detail ? ` <small class="ops-muted">${esc(item.detail)}</small>` : ''}</li>`).join('')}</ul>
           ${incident.resolution ? `<div class="ops-note">处理结论：${esc(incident.resolution)}</div>` : ''}
+        </td></tr>` : ''}
+        ${reviewing ? `<tr class="ops-detail-row"><td colspan="7">
+          <div class="ops-postmortem" data-postmortem="${esc(id)}"><div class="table-empty">正在加载复盘…</div></div>
         </td></tr>` : ''}`;
     });
     return `<table class="data-table ops-table">
@@ -661,10 +696,17 @@ export class OpsViews {
     const id = Number(button.dataset.id);
     if (op === 'incident-filter') {
       this.incidentFilter = button.dataset.value || '';
+      this.postmortemId = null;
       return this.refreshIncidents();
     }
     if (op === 'incident-detail') {
       this.expandedIncidentId = this.expandedIncidentId === id ? null : id;
+      this.postmortemId = null; // 时间线与复盘面板一次只展开一个
+      return this._renderIncidents();
+    }
+    if (op === 'incident-postmortem') {
+      this.postmortemId = this.postmortemId === id ? null : id;
+      this.expandedIncidentId = null;
       return this._renderIncidents();
     }
     if (op === 'incident-new') return this._incidentNew();
