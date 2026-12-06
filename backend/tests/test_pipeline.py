@@ -8,9 +8,11 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from app.collectors.base import CollectResult
 from app.collectors.simulator import SimulatorDriver
 from app.config import Settings
+from app.detection.rules import DetectionOutcome
 from app.models import Alert, Device, HealthIssue, Host, Link, Topology, TopologyNode
 from app.pipeline import CollectorPipeline, PipelineState
 from app.store import Store
+from tests.helpers import ScriptedDriver
 
 
 def run_async(coro):
@@ -362,6 +364,223 @@ class TestAlertDependencySuppression:
         suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
 
         assert suppressed == {"device_unreachable:sw3": "device_unreachable:sw1"}
+
+
+class TestDeviceIsolation:
+    """设备隔离：同一设备多条链路（含全部上联）同时中断 → 一条 critical 根因事件。
+
+    拓扑：CORE-1(c1) / CORE-2(c2) — SW-DIST-A(d1) — SW-A1(a1)
+    """
+
+    NAMES = {"c1": "CORE-1", "c2": "CORE-2", "d1": "SW-DIST-A", "a1": "SW-A1"}
+
+    def _make_pipeline(self, tmp_path, statuses=("down", "down", "down")):
+        settings = Settings(
+            db_path=str(tmp_path / "campus.db"),
+            driver="netcon",
+            poll_interval=3600.0,
+            simulate_metrics=False,
+            alert_confirm_rounds=1,
+            device_isolation_min_links=2,
+        )
+        store = Store(settings.db_path)
+        store.init_db()
+        pipeline = CollectorPipeline(
+            settings=settings, store=store, driver=SimulatorDriver(settings)
+        )
+        result = make_result(
+            device_specs=[
+                ("c1", "Reachable"),
+                ("c2", "Reachable"),
+                ("d1", "Reachable"),
+                ("a1", "Reachable"),
+            ],
+            link_specs=[
+                ("l1", "c1", "d1", statuses[0]),
+                ("l2", "c2", "d1", statuses[1]),
+                ("l3", "d1", "a1", statuses[2]),
+            ],
+        )
+        for device in result.devices:
+            device.hostname = self.NAMES[device.id]
+        pipeline._state = PipelineState.from_result(result)  # noqa: SLF001
+        return pipeline, store, result
+
+    @staticmethod
+    def _link_alerts(*link_ids):
+        return [
+            Alert(
+                alert_type="link_down",
+                severity="warning",
+                title="链路故障：{}".format(link_id),
+                dedup_key="link_down:{}".format(link_id),
+                link_id=link_id,
+                state="active",
+            )
+            for link_id in link_ids
+        ]
+
+    def test_multiple_link_failures_create_single_isolation_root(self, tmp_path):
+        pipeline, store, _ = self._make_pipeline(tmp_path)
+        store.save_alert_events(self._link_alerts("l1", "l2", "l3"))
+
+        outcome = DetectionOutcome()
+        pipeline._evaluate_device_isolation(outcome)  # noqa: SLF001
+
+        assert len(outcome.alerts) == 1
+        isolation = outcome.alerts[0]
+        assert isolation.alert_type == "device_isolation"
+        assert isolation.severity == "critical"
+        assert isolation.dedup_key == "device_isolation:d1"
+        assert "SW-DIST-A" in isolation.title
+        assert "3 条链路同时中断" in isolation.title
+
+        store.save_alert_events(outcome.alerts)
+        store.save_alert_events([
+            Alert(
+                alert_type="device_unreachable",
+                severity="critical",
+                title="设备不可达：SW-DIST-A",
+                dedup_key="device_unreachable:d1",
+                device_id="d1",
+                state="active",
+            ),
+            Alert(
+                alert_type="host_down",
+                severity="critical",
+                title="主机离线：PC-1",
+                dedup_key="host_down:pc1",
+                device_id="d1",
+                state="active",
+            ),
+            Alert(
+                alert_type="health_issue",
+                severity="critical",
+                title="网络健康问题：接口异常",
+                dedup_key="health_issue:i1",
+                device_id="SW-A1",
+                state="active",
+            ),
+        ])
+
+        suppressed = pipeline._apply_dependency_suppression()  # noqa: SLF001
+
+        expected = {
+            "link_down:l1",
+            "link_down:l2",
+            "link_down:l3",
+            "device_unreachable:d1",
+            "host_down:pc1",
+            "health_issue:i1",
+        }
+        assert set(suppressed) == expected
+        assert set(suppressed.values()) == {"device_isolation:d1"}
+        assert store.active_alert("device_isolation:d1")["suppressed_by"] is None
+
+    def test_single_link_failure_does_not_escalate(self, tmp_path):
+        pipeline, store, _ = self._make_pipeline(
+            tmp_path, statuses=("down", "up", "up")
+        )
+        store.save_alert_events(self._link_alerts("l1"))
+
+        outcome = DetectionOutcome()
+        pipeline._evaluate_device_isolation(outcome)  # noqa: SLF001
+
+        assert outcome.alerts == []
+
+    def test_all_uplinks_down_escalates_even_if_downlink_up(self, tmp_path):
+        """双上联同时中断即视为设备隔离，即使还有下联在线。"""
+        pipeline, store, _ = self._make_pipeline(
+            tmp_path, statuses=("down", "down", "up")
+        )
+        store.save_alert_events(self._link_alerts("l1", "l2"))
+
+        outcome = DetectionOutcome()
+        pipeline._evaluate_device_isolation(outcome)  # noqa: SLF001
+
+        assert [alert.dedup_key for alert in outcome.alerts] == ["device_isolation:d1"]
+
+    def test_isolation_cleared_when_links_recover(self, tmp_path):
+        pipeline, store, _ = self._make_pipeline(
+            tmp_path, statuses=("up", "up", "up")
+        )
+        store.save_alert_events([
+            Alert(
+                alert_type="device_isolation",
+                severity="critical",
+                title="设备隔离：SW-DIST-A（3 条链路同时中断）",
+                dedup_key="device_isolation:d1",
+                device_id="d1",
+                state="active",
+            )
+        ])
+
+        outcome = DetectionOutcome()
+        pipeline._evaluate_device_isolation(outcome)  # noqa: SLF001
+
+        assert outcome.alerts == []
+        assert [event.dedup_key for event in outcome.cleared] == ["device_isolation:d1"]
+        assert "解除" in outcome.cleared[0].title
+
+    def test_isolation_notified_while_link_alerts_are_suppressed(self, tmp_path):
+        """端到端：critical 隔离事件会进通知，warning 链路告警被抑制不打扰。"""
+        settings = Settings(
+            db_path=str(tmp_path / "campus.db"),
+            driver="netcon",
+            poll_interval=3600.0,
+            simulate_metrics=False,
+            alert_confirm_rounds=1,
+            device_isolation_min_links=2,
+        )
+        store = Store(settings.db_path)
+        store.init_db()
+
+        def result_with(status):
+            result = make_result(
+                device_specs=[
+                    ("c1", "Reachable"),
+                    ("c2", "Reachable"),
+                    ("d1", "Reachable"),
+                    ("a1", "Reachable"),
+                ],
+                link_specs=[
+                    ("l1", "c1", "d1", status),
+                    ("l2", "c2", "d1", status),
+                    ("l3", "d1", "a1", status),
+                ],
+            )
+            for device in result.devices:
+                device.hostname = self.NAMES[device.id]
+            return result
+
+        notified: List[Alert] = []
+
+        class Notify:
+            def enqueue(self, alert: Alert) -> bool:
+                notified.append(alert)
+                return True
+
+            def notify_recoveries(self, rows) -> int:
+                return 0
+
+        pipeline = CollectorPipeline(
+            settings=settings,
+            store=store,
+            driver=ScriptedDriver([result_with("up"), result_with("down")]),
+            notify=Notify(),
+        )
+
+        async def scenario():
+            await pipeline.poll_once()  # 基线：链路正常
+            await pipeline.poll_once()  # 三条链路同时中断
+
+        run_async(scenario())
+
+        assert [alert.dedup_key for alert in notified] == ["device_isolation:d1"]
+        assert notified[0].severity == "critical"
+        stats = store.alert_stats()
+        assert stats["active"] == 4  # 3 条链路 + 1 条隔离根因
+        assert stats["suppressed"] == 3
 
 
 class TestFlapSuppression:

@@ -10,6 +10,7 @@ import { STATUS_META } from '../api/normalize.js';
 
 /** 告警类型的中文文案（未收录的显示原始 type） */
 const ALERT_TYPE_LABELS = {
+  device_isolation: '设备隔离',
   host_down: '主机离线',
   device_unreachable: '设备不可达',
   device_offline: '设备离线',

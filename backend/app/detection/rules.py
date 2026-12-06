@@ -13,6 +13,8 @@
     device_unreachable    device.reachabilityStatus == Unreachable      critical
     device_credential     collectionStatus in (Wrong credential, ...)   warning
     link_down             link.link_status == down / 链路从拓扑消失     warning
+    device_isolation      同一设备多条链路（含全部上联）同时中断        critical
+                          （Pipeline 基于 link_down 告警聚合升级）
     device_offline        设备从采集结果消失（端点未失败时）            critical
     health_issue          NC 原生 issue 新增（保留 NC 视角）            critical/warning
     device_online/link_up 一次性信息事件                                info
@@ -95,6 +97,14 @@ RULE_CATALOG: List[Dict[str, Any]] = [
         "severity": "warning",
         "recovery": "linkStatus 恢复 up / 链路重新出现",
         "dedup_key": "link_down:<link_id>",
+    },
+    {
+        "rule_id": "device_isolation",
+        "source": "Pipeline 拓扑推导（link_down 告警 + 核心最短跳数）",
+        "trigger": "同一设备 >= N 条链路同时中断，且全部链路或全部上联均中断",
+        "severity": "critical",
+        "recovery": "链路恢复至不再满足隔离条件（全部链路/全部上联均不再全断）",
+        "dedup_key": "device_isolation:<device_id>",
     },
     {
         "rule_id": "device_offline",

@@ -54,6 +54,7 @@ CHANGE_LOAD_LIMIT = 500
 SCOPES: Tuple[str, ...] = ("device", "host", "link")
 ENTITY_LABELS: Dict[str, str] = {"device": "设备", "host": "主机", "link": "链路"}
 ALERT_TYPE_LABELS: Dict[str, str] = {
+    "device_isolation": "设备隔离",
     "host_down": "主机离线",
     "device_unreachable": "设备不可达",
     "device_offline": "设备离线",

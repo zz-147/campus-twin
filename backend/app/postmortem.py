@@ -58,6 +58,10 @@ _ALERT_HINTS: Dict[str, Dict[str, str]] = {
         "direction": "核对 NC 保存的设备凭据与设备上的实际配置是否一致",
     },
     "link_down": {"category": "network", "direction": "逐段核对链路两端端口状态、光模块与线缆"},
+    "device_isolation": {
+        "category": "device",
+        "direction": "按隔离设备的上联逐条核对端口/线缆/电源，确认是设备级故障还是多条上联同时中断",
+    },
     "health_issue": {
         "category": "unknown",
         "direction": "以 NC 的原始健康问题描述为准，结合该设备近期告警判断是新故障还是滞后记录",

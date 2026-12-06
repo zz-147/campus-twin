@@ -143,6 +143,11 @@ class Settings:
     # 不再发通知（避免“恢复-复发”循环刷屏）。0 = 关闭。
     flap_suppress_window_seconds: float = 1800.0
     flap_suppress_count: int = 3
+    # 设备隔离聚合：一台设备有 >= N 条链路同时中断，且「全部链路」或「全部上联」
+    # 都断开时，聚合升级为一条 critical「设备隔离」事件，链路与下游衍生告警统一
+    # 抑制在它下面。这样多链路同时中断只会产生一个根因（与 Zabbix/NCE 对齐）。
+    # 1 = 关闭（保持逐条链路告警）。
+    device_isolation_min_links: int = 2
     # 目标实体（设备/主机/链路）连续 N 轮不在采集结果里，它的 active 告警判定失效并清除；
     # 默认 12 轮 = 1 分钟。0 = 关闭（在 NC 里删掉设备后，旧告警会永远挂着）。
     orphan_confirm_rounds: int = 12
@@ -350,6 +355,12 @@ class Settings:
             ),
             flap_suppress_count=int(
                 _env_float("FLAP_SUPPRESS_COUNT", float(cls.flap_suppress_count))
+            ),
+            device_isolation_min_links=int(
+                _env_float(
+                    "DEVICE_ISOLATION_MIN_LINKS",
+                    float(cls.device_isolation_min_links),
+                )
             ),
             incident_sla_minutes=int(
                 _env_float("INCIDENT_SLA_MINUTES", float(cls.incident_sla_minutes))

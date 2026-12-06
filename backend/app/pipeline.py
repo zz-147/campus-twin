@@ -41,6 +41,7 @@ from app.collectors.netcon import NetconDriver
 from app.collectors.simulator import SimulatorDriver
 from app.config import Settings
 from app.detection.rules import (
+    ClearedEvent,
     DetectionConfig,
     DetectionEngine,
     DetectionOutcome,
@@ -50,6 +51,7 @@ from app.detection.metrics_rules import MetricThresholdDetector, parse_metric_ru
 from app.incidents import IncidentService
 from app.maintenance import MaintenanceService
 from app.models import (
+    Alert,
     Device,
     HealthIssue,
     Host,
@@ -191,6 +193,9 @@ class CollectorPipeline:
         self._prev_ok_restored: bool = False
         # 本轮开始时的"上一轮时刻"（一轮末尾的对账还要用它，而 _prev_ok_at 已被更新）
         self._round_prev_ok_at: Optional[float] = None
+
+    # 设备隔离聚合事件的规则标识（与 DetectionEngine 的状态规则共用告警目录）
+    ISOLATION_RULE_ID = "device_isolation"
 
     # 哪些告警算"对象不可用"，以及它对应哪一类对象（可用率账本用）
     OUTAGE_ENTITY_TYPES = {
@@ -386,6 +391,13 @@ class CollectorPipeline:
 
         self._last_metrics = metrics
 
+        # 设备隔离聚合：一台设备多条链路（含全部上联）同时中断时，升级为一条
+        # critical「设备隔离」事件，避免链路告警各自为战、通知门槛又过滤掉 warning。
+        try:
+            self._evaluate_device_isolation(outcome)
+        except Exception:  # noqa: BLE001 - 聚合失败不影响采集与其它告警
+            logger.exception("设备隔离聚合失败")
+
         # 本轮 cleared 事件落库后的行（含 id/clear_reason/resolved_at），供恢复通知使用
         resolved_cleared: List[Dict[str, Any]] = []
         try:
@@ -419,19 +431,20 @@ class CollectorPipeline:
         except Exception:  # noqa: BLE001
             logger.exception("可用率账本写入失败")
 
+        # 告警依赖抑制：设备级故障在时，抑制其下挂主机 host_down 的衍生噪声。
+        # 必须先于故障单对账：被抑制的衍生告警不应各自建单，只让根因事件建一张单。
+        suppressed_deps: Dict[str, str] = {}
+        try:
+            suppressed_deps = self._apply_dependency_suppression()
+        except Exception:  # noqa: BLE001 - 抑制计算失败不影响采集与广播
+            logger.exception("依赖抑制计算失败")
+
         # 真实运维：维护窗口判定 + 故障单对账。失败只记日志，不能影响实时链路。
         suppressed_windows: Dict[str, str] = {}
         try:
             suppressed_windows = self._ops_reconcile(outcome, resolved_cleared)
         except Exception:  # noqa: BLE001 - 运维对账失败不影响采集与广播
             logger.exception("运维对账失败（维护窗口 / 故障单）")
-
-        # 告警依赖抑制：设备级故障在时，抑制其下挂主机 host_down 的衍生噪声。
-        suppressed_deps: Dict[str, str] = {}
-        try:
-            suppressed_deps = self._apply_dependency_suppression()
-        except Exception:  # noqa: BLE001 - 抑制计算失败不影响采集与广播
-            logger.exception("依赖抑制计算失败")
 
         if baseline and not self._baseline_logged:
             self._baseline_logged = True
@@ -611,9 +624,158 @@ class CollectorPipeline:
                     queue.append(peer)
         return affected
 
+    def _evaluate_device_isolation(self, outcome: DetectionOutcome) -> None:
+        """把「一台设备多条链路（含全部上联）同时中断」聚合升级为一条 critical 事件。
+
+        触发条件（设备链路数 >= ``DEVICE_ISOLATION_MIN_LINKS``，满足其一）：
+        1) 设备在拓扑里的全部链路都中断；
+        2) 设备到核心的全部上行链路都中断（多归路上联同时失联）。
+
+        只统计已有 ``link_down`` 告警（active 或本轮刚确认）的链路，沿用链路告警的
+        连续 N 轮防抖；事件按 ``device_isolation:<device_id>`` 去重，条件恢复时生成
+        cleared 事件，走统一的告警生命周期（恢复通知 / 故障单自动解决）。
+        """
+        min_links = int(self.settings.device_isolation_min_links)
+        state = self._state
+        if state is None or not state.devices:
+            return
+
+        active = self.store.load_active_alerts()
+        clearing = {event.dedup_key for event in outcome.cleared}
+        down_link_ids: Set[str] = set()
+        for alert in active:
+            if (
+                alert.alert_type == "link_down"
+                and alert.link_id
+                and alert.dedup_key not in clearing
+            ):
+                down_link_ids.add(alert.link_id)
+        for alert in outcome.alerts:
+            if (
+                alert.alert_type == "link_down"
+                and alert.state == "active"
+                and alert.link_id
+            ):
+                down_link_ids.add(alert.link_id)
+
+        isolated: Dict[str, List[Link]] = {}
+        if min_links > 1:
+            device_links: Dict[str, List[Link]] = {
+                device_id: [] for device_id in state.devices
+            }
+            for link in state.links.values():
+                if link.source in device_links:
+                    device_links[link.source].append(link)
+                if link.target in device_links:
+                    device_links[link.target].append(link)
+
+            _, depths = self._topology_graph()
+            for device_id, links in device_links.items():
+                if len(links) < min_links:
+                    continue
+                down = [link for link in links if link.id in down_link_ids]
+                if len(down) < min_links:
+                    continue
+                all_down = len(down) == len(links)
+                depth = depths.get(device_id)
+                uplinks: List[Link] = []
+                if depth is not None:
+                    for link in links:
+                        peer = link.target if link.source == device_id else link.source
+                        peer_depth = depths.get(peer)
+                        if peer_depth is not None and peer_depth < depth:
+                            uplinks.append(link)
+                uplinks_down = len(uplinks) >= min_links and all(
+                    link.id in down_link_ids for link in uplinks
+                )
+                if all_down or uplinks_down:
+                    isolated[device_id] = down
+
+        now = float(state.captured_at or time.time())
+        active_isolation = {
+            str(alert.device_id): alert
+            for alert in active
+            if alert.alert_type == self.ISOLATION_RULE_ID
+            and alert.device_id
+            and alert.dedup_key
+        }
+        for device_id, down in isolated.items():
+            if device_id in active_isolation:
+                continue
+            device = state.devices.get(device_id)
+            name = (
+                device.hostname or device.management_ip or device_id
+                if device is not None
+                else device_id
+            )
+            outcome.alerts.append(
+                Alert(
+                    alert_type=self.ISOLATION_RULE_ID,
+                    severity="critical",
+                    title="设备隔离：{}（{} 条链路同时中断）".format(name, len(down)),
+                    detail=self._isolation_detail(name, down, state),
+                    dedup_key="{}:{}".format(self.ISOLATION_RULE_ID, device_id),
+                    device_id=device_id,
+                    created_at=now,
+                    observed_at=now,
+                    state="active",
+                    source=state.source,
+                )
+            )
+            logger.info(
+                "设备隔离聚合：%s 的 %d 条链路同时中断 → critical 根因事件",
+                name,
+                len(down),
+            )
+
+        for device_id, alert in active_isolation.items():
+            if device_id in isolated:
+                continue
+            device = state.devices.get(device_id)
+            name = (
+                device.hostname or device.management_ip or device_id
+                if device is not None
+                else device_id
+            )
+            outcome.cleared.append(
+                ClearedEvent(
+                    dedup_key=alert.dedup_key,
+                    alert_type=self.ISOLATION_RULE_ID,
+                    title="设备隔离解除：{}".format(name),
+                    detail=(
+                        "链路已恢复，设备重新接入网络"
+                        if device is not None
+                        else "设备已从采集拓扑中移除，隔离事件关闭"
+                    ),
+                    observed_at=now,
+                    device_id=device_id,
+                )
+            )
+
+    @staticmethod
+    def _isolation_detail(name: str, links: List[Link], state: PipelineState) -> str:
+        """隔离事件详情：列出同时中断的链路两端设备/端口，便于值班员定位。"""
+        segments = []
+        for link in links:
+            source = state.devices.get(link.source)
+            target = state.devices.get(link.target)
+            segments.append(
+                "{}:{} <-> {}:{}".format(
+                    source.hostname if source is not None else link.source,
+                    link.start_port_name or "?",
+                    target.hostname if target is not None else link.target,
+                    link.end_port_name or "?",
+                )
+            )
+        return "设备 {} 的 {} 条链路同时中断：{}；已聚合为设备隔离根因，衍生告警统一抑制。".format(
+            name, len(links), "；".join(segments)
+        )[:500]
+
     def _apply_dependency_suppression(self) -> Dict[str, str]:
         """拓扑级告警依赖抑制。
 
+        - 设备隔离（device_isolation）：最高优先级根因，抑制该设备自身及其全部
+          下游的链路/设备/主机/健康问题告警；
         - 设备根因（device_unreachable / device_offline）：抑制其拓扑下游设备的
           设备告警、下游设备下挂主机的 host_down，以及两端都在下游的 link_down；
         - 链路根因（link_down）：抑制链路下游侧设备及其下挂主机的衍生告警；
@@ -629,10 +791,13 @@ class CollectorPipeline:
 
         unreachable_devices: Dict[str, str] = {}
         root_link_alerts: Dict[str, str] = {}
+        isolation_devices: Dict[str, str] = {}
         for alert in active:
             if not alert.dedup_key:
                 continue
-            if alert.alert_type in ("device_unreachable", "device_offline") and alert.device_id:
+            if alert.alert_type == self.ISOLATION_RULE_ID and alert.device_id:
+                isolation_devices.setdefault(alert.device_id, alert.dedup_key)
+            elif alert.alert_type in ("device_unreachable", "device_offline") and alert.device_id:
                 unreachable_devices.setdefault(alert.device_id, alert.dedup_key)
             elif alert.alert_type == "link_down" and alert.link_id:
                 root_link_alerts.setdefault(alert.link_id, alert.dedup_key)
@@ -667,6 +832,17 @@ class CollectorPipeline:
 
         # 下游设备 -> 根因 dedup_key（同一设备被多个根因覆盖时保留第一个）
         suppressed_devices: Dict[str, str] = {}
+        # 设备隔离优先级最高：先占位，避免同一设备的链路段告警/不可达告警被当成第二根因。
+        # 按离核心的跳数从近到远处理，下游的隔离事件会跟随更上游的那个。
+        for device_id in sorted(
+            isolation_devices, key=lambda item: depths.get(item, 1 << 30)
+        ):
+            if device_id in suppressed_devices:
+                continue
+            isolation_key = isolation_devices[device_id]
+            suppressed_devices[device_id] = isolation_key
+            for downstream in self._downstream_devices(device_id, adj, depths):
+                suppressed_devices.setdefault(downstream, isolation_key)
         for root_device, root_key in root_device_alerts.items():
             # 根因设备本身也纳入：直接挂它下面的主机同样属于衍生告警
             suppressed_devices.setdefault(root_device, root_key)
@@ -694,7 +870,7 @@ class CollectorPipeline:
                     if host.hostname:
                         name_to_device[str(host.hostname)] = device_id
 
-        device_root_keys = set(root_device_alerts.values())
+        isolation_keys = set(isolation_devices.values())
         link_root_keys = set(root_link_alerts.values())
         mapping: Dict[str, Optional[str]] = {}
         suppressed: Dict[str, str] = {}
@@ -704,22 +880,29 @@ class CollectorPipeline:
                 continue
             parent: Optional[str] = None
             if alert.alert_type in ("host_down", "device_unreachable", "device_offline"):
-                if key in device_root_keys:
-                    continue
+                # 真根因设备会映射到自己（parent == key），下面自然不会误抑制；
+                # 被设备隔离覆盖的设备则映射到隔离事件，成为衍生告警。
                 parent = suppressed_devices.get(alert.device_id or "")
+            elif alert.alert_type == self.ISOLATION_RULE_ID:
+                # 设备隔离本身是根因；若它位于更上游的隔离设备下游，则跟随上游
+                if alert.device_id:
+                    parent = suppressed_devices.get(alert.device_id)
+                    if parent == key:
+                        parent = None
             elif alert.alert_type == "health_issue":
                 # NC 原生健康问题的 device_id 是设备/主机名，换成设备 id 再判断
                 mapped = name_to_device.get(alert.device_id or "")
                 if mapped:
                     parent = suppressed_devices.get(mapped)
             elif alert.alert_type == "link_down" and alert.link_id and state is not None:
-                if key in link_root_keys:
-                    continue
                 link = state.links.get(alert.link_id)
                 if link is not None:
                     parent = suppressed_devices.get(link.source) or suppressed_devices.get(
                         link.target
                     )
+                # 链路告警本身是根因；只有设备隔离事件可以把它吸收为衍生告警
+                if key in link_root_keys and parent not in isolation_keys:
+                    continue
             if parent and parent != key:
                 mapping[key] = parent
                 suppressed[key] = parent

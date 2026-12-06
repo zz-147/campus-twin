@@ -780,6 +780,7 @@ export class Hud {
       }
     }
     const rootCauseLabels = {
+      device_isolation: '设备隔离',
       link_down: '链路中断',
       device_unreachable: '设备不可达',
       device_offline: '设备离线',

@@ -208,6 +208,9 @@ class IncidentService:
             return False
         if alert.get("status") == "silenced" or alert.get("deleted_at"):
             return False
+        # 被上游根因（含设备隔离聚合）抑制的衍生告警不单独建单，只让根因建一张
+        if _text(alert.get("suppressed_by")):
+            return False
         severity = str(alert.get("severity") or "").lower()
         allowed = tuple(s.lower() for s in self.settings.incident_severities)
         return severity in allowed

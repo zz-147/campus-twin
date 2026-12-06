@@ -122,6 +122,35 @@ def test_reconcile_creates_incident_only_for_eligible_alerts(tmp_path):
     assert len(store.load_incidents()) == 1
 
 
+def test_suppressed_derived_alerts_do_not_open_incidents(tmp_path):
+    """设备隔离根因建一张单；被它抑制的不可达/主机告警不再各自建单。"""
+    store, service, maintenance, notify, clock = make(tmp_path)
+    store.save_alert_events([
+        Alert(
+            alert_type="device_isolation",
+            severity="critical",
+            title="设备隔离：SW-DIST-A（3 条链路同时中断）",
+            dedup_key="device_isolation:d1",
+            device_id="d1",
+            observed_at=T0,
+            state="active",
+        )
+    ])
+    add_alert(store, "device_unreachable:d1", device_id="d1")
+    add_alert(store, "host_down:h1", device_id="d1")
+    store.update_alert_suppressions({
+        "device_unreachable:d1": "device_isolation:d1",
+        "host_down:h1": "device_isolation:d1",
+    })
+
+    stats = service.reconcile(store.load_active_alerts())
+
+    assert stats["created"] == 1
+    assert [item["dedup_key"] for item in store.load_incidents()] == [
+        "device_isolation:d1"
+    ]
+
+
 def test_disabled_severity_list_disables_auto_incidents(tmp_path):
     store, service, maintenance, notify, clock = make(tmp_path, incident_severities=())
     add_alert(store, "host_down:h1")
