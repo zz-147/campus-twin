@@ -19,6 +19,8 @@ from app.models import Alert
 from app.postmortem import (
     POSTMORTEM_CATEGORIES,
     PostmortemError,
+    _ALERT_HINTS,
+    _CATEGORY_ACTIONS,
     build_facts,
     merge_llm_review,
     normalize_review,
@@ -78,6 +80,32 @@ def _facts(**overrides: Any) -> Dict[str, Any]:
         repeat_counts={"last_7d": 1, "last_30d": 2},
         now=T0 + 60 * MINUTE,
     )
+
+
+# --------------------------------------------------------------------------- #
+# 类别一致性：草稿能给出的类别，保存必须收得下
+# --------------------------------------------------------------------------- #
+class TestCategoryConsistency:
+    def test_every_alert_hint_category_is_saveable(self):
+        """草稿按告警类型给类别；任何一个类别保存时被 422 拒绝，
+        就意味着这类故障的 AI 草稿永远存不下去（安全类告警曾踩过这个坑）。"""
+        for alert_type, hint in _ALERT_HINTS.items():
+            category = hint["category"]
+            assert category in POSTMORTEM_CATEGORIES, (
+                "{} 的草稿类别 {!r} 不在 POSTMORTEM_CATEGORIES 里，保存会被 422 拒绝".format(
+                    alert_type, category,
+                )
+            )
+            # 保存路径真的收得下（normalize_review 是保存的校验入口）
+            assert normalize_review({"category": category})["category"] == category
+
+    def test_every_category_action_has_a_matching_category(self):
+        for category in _CATEGORY_ACTIONS:
+            assert category in POSTMORTEM_CATEGORIES
+
+    def test_security_category_is_offered_to_the_ui(self):
+        """安全类告警（IP 冲突 / ARP 欺骗 / 非法接入等）要有可选的中文类别。"""
+        assert POSTMORTEM_CATEGORIES["security"] == "安全事件"
 
 
 # --------------------------------------------------------------------------- #

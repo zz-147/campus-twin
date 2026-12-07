@@ -25,6 +25,9 @@ POSTMORTEM_CATEGORIES: Dict[str, str] = {
     "network": "链路 / 网络",
     "device": "设备硬件 / 系统",
     "config": "配置变更",
+    # security_* 告警的草稿类别（见 _ALERT_HINTS / _CATEGORY_ACTIONS）。
+    # 漏掉这一项会让安全类故障的 AI 草稿永远存不下去（保存校验 422）。
+    "security": "安全事件",
     "human": "人为操作",
     "external": "外部因素（供电 / 上游）",
     "unknown": "待确认",
