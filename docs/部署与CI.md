@@ -7,8 +7,8 @@ Docker Desktop 实测：build/up 通过，见 2.7）、**GitHub Actions 离线 C
 | 方式 | 状态 | 说明 |
 |---|---|---|
 | 本机直跑（Python venv + npm） | ✅ 已在开发机实测 | 见下方「一、本机直跑」 |
-| Docker Compose（4 容器） | ⚠️ **未本机实测**（本机无 Docker） | 已做 YAML/路径/端口/依赖静态校验；见「二、Docker Compose」 |
-| GitHub Actions CI（6 job） | ⚠️ **未本地执行**（需 push 后 GitHub 跑） | 见「三、GitHub Actions」 |
+| Docker Compose（4 容器） | ✅ 2026-12-01 本机 Docker Desktop 实测通过 | build / up healthy / 四端点 HTTP 200，见 2.7 |
+| GitHub Actions CI（6 job） | ✅ 2026-11-30 起随 push 实际运行，6 job 全绿 | 见「三、GitHub Actions」 |
 
 ---
 
@@ -18,21 +18,21 @@ Docker Desktop 实测：build/up 通过，见 2.7）、**GitHub Actions 离线 C
 
 | 组件 | 版本 / 说明 |
 |---|---|
-| Python venv | Python **3.14**（backend/agent；仓库里旧的 `.venv` 是 3.9 环境，已不再使用，需按 3.14 重建） |
+| Python venv | backend/agent 用 `D:\毕设\work\venv-py314`（Python 3.14.5）；仓库内旧 `.venv` 指向已卸载的 3.9，已不再使用 |
 | MCP venv | `D:\zdsh\campus-twin\.venv-mcp314`（Python 3.14，mcp 1.30，mcp_server / mcp_bridge） |
 | Node / npm | Node **24**（LTS；frontend / feishu-bot；npm 可用 npmmirror。Node 20 已于 2026-03-24 停止维护） |
-| Packet Tracer 9 | 打开 `pt\campus-final.pkt`，NC 开启 Real World Access（`127.0.0.1:58000`） |
+| Packet Tracer 9 | 打开 `pt\campus-v2.pkt`，NC 开启 Real World Access（`127.0.0.1:58000`） |
 
 ### 1) 三个常驻服务
 
 ```powershell
 # 后端 :8000
 cd D:\zdsh\campus-twin\backend
-D:\zdsh\campus-twin\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+D:\毕设\work\venv-py314\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 # AI Agent :8100（读取 agent\.env；默认 DeepSeek，可切 mock 离线）
 cd D:\zdsh\campus-twin\agent
-D:\zdsh\campus-twin\.venv\Scripts\python.exe -m uvicorn app.api:app --host 127.0.0.1 --port 8100
+D:\毕设\work\venv-py314\Scripts\python.exe -m uvicorn app.api:app --host 127.0.0.1 --port 8100
 
 # 前端 :5173
 cd D:\zdsh\campus-twin\frontend
@@ -64,7 +64,7 @@ curl.exe http://127.0.0.1:8200/health
 
 ---
 
-## 二、Docker Compose（未本机实测）
+## 二、Docker Compose（2026-12-01 本机实测通过）
 
 ### 2.1 文件清单
 
@@ -251,15 +251,15 @@ COPY/EXPOSE/HEALTHCHECK/CMD）齐全。
 
 ```powershell
 # backend
-cd D:\zdsh\campus-twin\backend; D:\zdsh\campus-twin\.venv\Scripts\python.exe -m pytest tests -q
+cd D:\zdsh\campus-twin\backend; D:\毕设\work\venv-py314\Scripts\python.exe -m pytest tests -q
 
 # agent（离线）
 cd D:\zdsh\campus-twin\agent
 $env:LLM_PROVIDER='mock'; $env:AGENT_DATA_SOURCE='fixture'
-D:\zdsh\campus-twin\.venv\Scripts\python.exe -m pytest tests -q
+D:\毕设\work\venv-py314\Scripts\python.exe -m pytest tests -q
 
 # mcp_server（项目主 venv 也可跑离线单测）
-cd D:\zdsh\campus-twin\mcp_server; D:\zdsh\campus-twin\.venv\Scripts\python.exe -m pytest tests -q
+cd D:\zdsh\campus-twin\mcp_server; D:\毕设\work\venv-py314\Scripts\python.exe -m pytest tests -q
 
 # mcp_bridge
 cd D:\zdsh\campus-twin\mcp_bridge; D:\zdsh\campus-twin\.venv-mcp314\Scripts\python.exe -m unittest discover -s tests -v
@@ -284,13 +284,13 @@ cd D:\zdsh\campus-twin\frontend; npm ci; npm run build
 
 ---
 
-## 五、静态校验记录（2026-10-30，本机无 Docker）
+## 五、静态校验记录（2026-10-30，当时本机无 Docker；后续实测见 2.7）
 
 使用项目主 venv 的 PyYAML 6.0.3 解析 + 结构脚本校验（不 build）：
 
 ```powershell
 cd D:\zdsh\campus-twin
-D:\zdsh\campus-twin\.venv\Scripts\python.exe -c "import yaml; ..."
+D:\毕设\work\venv-py314\Scripts\python.exe -c "import yaml; ..."
 ```
 
 结果：

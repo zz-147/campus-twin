@@ -227,7 +227,7 @@ docker compose down
 |---|---|
 | RAG 语料 | 当前 **363 chunk / 89 篇文档**（仓库运维文档启动时动态索引 + 12 篇 runbook + 7 篇官方文档出处；求职 / 演示 / 需求类文档已移出索引；W15 评测时为 56 篇文档 → 107 chunk） |
 | RAG 评测 | 87 query（8 类）。线上配置（hybrid+rerank + 无命中门槛）：recall@5 **1.000**、MRR **0.930**、引用可溯源率 1.000；20 条无关问题误命中 0/20 |
-| Agent 可靠性 | 450 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
+| Agent 可靠性 | 481 tests；重试 2 次（1s/3s）、熔断 5 次/60s、幂等缓存、脏数据归一化；写操作自动执行违规 0 |
 | 断点恢复 | 图在 interrupt 暂停 → 进程退出 → 同 conversation_id 恢复 → 确认执行（不同 PID，总 4308ms） |
 | 可观测性 | `trace_events` 表 + `/api/traces`、`/api/traces/{id}`、`/api/metrics/agent`、`/api/rag/report`；前端「可观测性」页签 |
 | 部署/CI | Docker Compose 4 服务 2026-12-01 本机实测通过（build / up healthy / 四端点 HTTP 200）；**GitHub Actions 6 job 全绿**（Python 3.14 / Node 24） |
@@ -246,7 +246,7 @@ docker compose down
 | 告警 AI 根因摘要 | critical 告警卡片附带「🤖 AI 分析」：通知 worker 在发送前调 Agent `POST /api/summarize`（大模型 + 知识库命中 → 按告警类型的模板兜底，mock/离线环境也有产出）；只对“告警”卡片生成，恢复/巡检/测试卡片不调；`NOTIFY_AI_SUMMARY=0` 关闭，`NOTIFY_SUMMARY_TIMEOUT`（默认 8 秒）超时即发不带 AI 段的卡片；Agent 配了令牌时后端用 `AGENT_API_TOKEN`（回退 `API_TOKEN`）携带 |
 | 智能巡检 + AI 解读 | 定时（`INSPECTION_INTERVAL_SECONDS`，默认 3600）或手动（`POST /api/inspection/run`）聚合设备 / 主机 / 告警 / 采集状态生成巡检报告并推送卡片；报告附「AI 解读」（总体结论 + 风险 + 建议动作）：后端调 Agent `POST /api/summarize`（kind=inspection，大模型回 JSON → 解析不了用规则模板兜底），写进报告的 `ai_summary` 并随报告落盘，飞书 / 钉钉 / 企微巡检卡片和大屏「巡检报告」页都会显示；`INSPECTION_AI_SUMMARY=0` 关闭，Agent 不可用时报告照常生成 |
 | 知识库优化（2026-12-05） | **补官方文档出处**：Cisco 的 NTP / Syslog / NetFlow / DNS / AAA 配置与验证、Packet Tracer Network Controller 北向 API、ITIL 与 Google SRE 对故障单 / SLA / MTTA / MTTR / 维护窗口的定义、MCP 与 SSE 规范、LangGraph interrupt / checkpointer 语义、RAG / BM25 / RRF / RAGAS / MRR 的原始论文——43 个知识块，引用里显示「来源：官方文档」，每块带核对过的出处链接。**修检索**：查询分词剔跨词碎片、折叠正反问句、斜杠清单逐项索引、章节标题进索引、带符号哈希、同主题合并、库外标识符守卫。**评测改口径**：相关判定统一按知识主题（原来 section 策略要求块 id 精确相等，引用准确率被结构性压到 0.2 以下）、新增 20 条无关问题负例和线上配置一行。同一判定规则下改前后（原 50 题、线上配置）：recall@5 0.880 → **1.000**、MRR 0.795 → **0.878**，被门槛误杀或挤出前 5 的题从 6 条降到 0；87 题整体 recall@5 1.000 / MRR 0.930。（旧版本 README 里的 0.94 / 0.704 是按“块 id 精确相等”判定的，口径不同，不能直接比。）评测题里有 39 条是本轮新写的、其中一部分被用来补知识块措辞，详见 [agent/README.md §7.10](agent/README.md) |
-| 测试 | 后端 **383 tests**、Agent **450 tests**、MCP 40、前端构建 34 modules（gzip JS 227.59 kB）；42 场景评测根因 / 设备定位 100%、动作 19/19、自动执行违规 0 |
+| 测试 | 后端 **517 tests**、Agent **481 tests**、MCP 48（server 30 + bridge 18）、前端构建 40 modules（gzip JS 245.87 kB）；42 场景评测根因 / 设备定位 100%、动作 19/19、自动执行违规 0 |
 | 实测 | 真实飞书群收到红/绿卡片（status 返回 masked URL、sent/failed 计数）；PT 故障注入后约 15 秒出告警（3 轮防抖确认）；设备添加 → PC-JX4 → 说「删掉刚加的」→ 确认卡片 → 删除成功 |
 
 飞书接入步骤见 [docs/飞书接入说明.md](docs/飞书接入说明.md)。
@@ -279,8 +279,8 @@ docker compose down
 campus-twin/
 ├─ .github/workflows/ci.yml  GitHub Actions 6 job 离线 CI（backend/agent/mcp/feishu/frontend）
 ├─ docker-compose.yml  Docker Compose 一键启动（4 服务，2026-12-01 实测通过）
-├─ backend/          采集+检测+运维工作台（FastAPI :8000，383 tests）
-├─ agent/            AI 运维 Agent（FastAPI :8100，450 tests，42 场景评测）
+├─ backend/          采集+检测+运维工作台（FastAPI :8000，517 tests）
+├─ agent/            AI 运维 Agent（FastAPI :8100，481 tests，42 场景评测）
 ├─ mcp_server/       对外 MCP Server（stdio，10 tools/4 resources/3 prompts）
 ├─ mcp_bridge/       MCP Client 桥（filesystem/memory → Agent，:8200）
 ├─ feishu-bot/      飞书机器人（长连接双向接入，Node.js，无需公网）
@@ -323,7 +323,7 @@ campus-twin/
 | W3 故障注入实测 | ✅ shutdown → critical 告警 → 恢复（见实验记录） |
 | W5-6 AI Agent | ✅ 8 工具 + provider 可切换 + 20 场景评测：**真实 DeepSeek 根因 100% / 设备定位 100%**（67 tests） |
 | W7 AI 对话面板 | ✅ 三页签信息坞 + AI 助手（真实问答/离线降级）+ 数据新鲜度 + 告警生命周期（冒烟 PASS） |
-| W9 演示录屏/文档 | 🚧 收尾中（演示脚本与项目文档已完成） |
+| W9 演示录屏/文档 | ✅ 演示脚本 / 录屏 / 项目文档已完成（录屏为 2026-11-03 版，UI 改版后可重录） |
 | **W9 多 Agent + 场景自动化 + 数据管理** | ✅ 1 主 + 4 子 Agent、自动发现新设备并加入 3D 场景、告警/对话删除（按钮 + Agent action 确认）、审计（后端 129 tests / Agent 147 tests / 30 场景评测 100%） |
 | **W10 路径追踪 / 告警根因分组 / Webhook / SNMP 驱动** | ✅ NC flow-analysis 真实路径 4 跳 + 3D 发光路径/断点、告警根因分组与抑制、Webhook 通知（本地接收器实测）、SNMP 可插拔驱动（后端 171 tests / Agent 174 tests / 35 场景评测 100%） |
 | **W11 LangGraph 编排引擎** | ✅ StateGraph 节点+条件边、SqliteSaver checkpointer（多轮续聊/重启可恢复）、`interrupt()` 人机中断（写操作暂停图→确认后 resume）；classic 引擎可一键回退（Agent 192 tests，两引擎评测均 100%） |
@@ -331,5 +331,5 @@ campus-twin/
 | **W13 MCP 双向集成** | ✅ 自建 **MCP Server**（10 tools / 4 resources / 3 prompts，Claude Desktop/Cursor 可接入）+ **MCP Client 桥接**（filesystem/memory 23 工具 → Agent）；285 Agent tests，只读白名单 + 审计 |
 | **W14 飞书机器人** | ✅ 长连接双向接入：飞书群里「状态 / 告警 / 路径 / 读配置 / 任意问答」；白名单 + 限流 + 去重 + 写操作只提示不执行；19 项离线自测通过 |
 | **W15 评测/可靠性/可观测性/部署** | ✅ RAG 评测闭环（107 chunks / 48 query / 4 配置：recall@5 1.0、MRR 0.877、引用准确率 0.333、faithfulness 0.660）；Agent 291 tests + 故障注入（重试/熔断/幂等/脏数据）+ 断点恢复；trace_events + 4 个 API；Docker Compose 真实校验 + GitHub Actions 6 job 全绿 |
-| **W15 P2 可部署性 / CI / 架构图** | ✅ 4 个 Dockerfile + `docker-compose.yml`（8000/8100/5173/8200，healthcheck + depends_on）+ 6 job 离线 Actions CI + README Mermaid 架构图；⚠️ 本机无 Docker，Compose/CI 仅静态校验（部署说明见 docs/部署与CI.md） |
+| **W15 P2 可部署性 / CI / 架构图** | ✅ 4 个 Dockerfile + `docker-compose.yml`（8000/8100/5173/8200，healthcheck + depends_on）+ 6 job 离线 Actions CI + README Mermaid 架构图；Compose 2026-12-01 本机 Docker Desktop 实测通过（部署说明见 docs/部署与CI.md） |
 | **W17 设备配置文档** | ✅ 加设备自动生成配置文档（Markdown/TXT）+ `GET /api/artifacts/{id}` 下载 + 前端下载按钮/CLI 一键复制（Agent 291 tests，live 联调通过） |
