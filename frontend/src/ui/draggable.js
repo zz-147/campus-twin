@@ -28,13 +28,26 @@ export function makeDraggable(el, handle, { storageKey = null, disabled = null }
     return [Math.min(Math.max(left, minLeft), maxLeft), Math.min(Math.max(top, minTop), maxTop)];
   };
 
-  /** 写入 left/top 并清掉 right/bottom/inset，避免 CSS 定位互相拉扯。 */
+  /**
+   * 写入 left/top 并清掉 right/bottom，避免 CSS 定位互相拉扯。
+   *
+   * 注意两点：
+   * 1. 四个方向必须用长写属性逐个设置。inset 是 top/right/bottom/left 的简写，
+   *    在写完 left/top 之后再赋 `inset` 会把它们一起重置成 auto，元素就退回静态位置
+   *    （面板会跳到容器左上角、互相叠在导航栏后面）。
+   * 2. 原本靠 bottom 锚定的面板（如右侧信息坞）清掉 bottom 后会退回内容高度。
+   *    设备速览这类长列表会因此撑到屏幕外、列表也不再滚动，所以先把渲染高度钉住。
+   */
+  let pinnedHeight = false;
   const applyPos = (left, top) => {
+    if (el.style.bottom !== 'auto' && !el.style.height) {
+      el.style.height = `${el.offsetHeight}px`;
+      pinnedHeight = true;
+    }
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
     el.style.right = 'auto';
     el.style.bottom = 'auto';
-    el.style.inset = 'auto';
   };
 
   const reset = () => {
@@ -43,6 +56,11 @@ export function makeDraggable(el, handle, { storageKey = null, disabled = null }
     el.style.right = '';
     el.style.bottom = '';
     el.style.inset = '';
+    // 只清自己钉的高度；用户用 resize 把手调过的高度不动
+    if (pinnedHeight) {
+      el.style.height = '';
+      pinnedHeight = false;
+    }
     if (storageKey) {
       try {
         localStorage.removeItem(storageKey);
@@ -52,18 +70,22 @@ export function makeDraggable(el, handle, { storageKey = null, disabled = null }
     }
   };
 
-  // 恢复上次拖动的位置（夹进当前视口的安全区；历史脏数据自动自愈）
-  if (storageKey) {
+  // 恢复上次拖动的位置（夹进当前视口的安全区；历史脏数据自动自愈）。
+  // disabled() 为真时不恢复：整页视图（如 AI 运维）要让自己的 CSS 生效，
+  // 不能被内联 left/top 压住。
+  const restore = () => {
+    if (!storageKey || (disabled && disabled())) return;
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
       if (saved && Number.isFinite(saved.left) && Number.isFinite(saved.top)) {
         const [left, top] = clampPos(saved.left, saved.top);
-        applyPos(el, left, top);
+        applyPos(left, top);
       }
     } catch {
       /* 忽略坏数据 */
     }
-  }
+  };
+  restore();
 
   handle.addEventListener('dblclick', reset);
   handle.addEventListener('pointerdown', (event) => {
@@ -87,7 +109,7 @@ export function makeDraggable(el, handle, { storageKey = null, disabled = null }
         handle.classList.add('dragging');
       }
       const [left, top] = clampPos(originLeft + dx, originTop + dy);
-      applyPos(el, left, top);
+      applyPos(left, top);
       moveEvent.preventDefault();
     };
     const onUp = () => {
@@ -110,6 +132,8 @@ export function makeDraggable(el, handle, { storageKey = null, disabled = null }
     window.addEventListener('pointerup', onUp);
     event.preventDefault();
   });
+
+  return { reset, restore };
 }
 
 /**
@@ -119,8 +143,11 @@ export function makeDraggable(el, handle, { storageKey = null, disabled = null }
  * - 双击把手恢复默认尺寸（CSS 定义）；
  * - 与 makeDraggable 互不干扰（分别管位置与尺寸）。
  */
-export function makeResizable(el, { storageKey = null, gripClass = 'panel-resize-grip' } = {}) {
-  if (!el) return;
+export function makeResizable(
+  el,
+  { storageKey = null, gripClass = 'panel-resize-grip', disabled = null } = {},
+) {
+  if (!el) return null;
 
   const MIN_W = 260;
   const MIN_H = 180;
@@ -158,8 +185,10 @@ export function makeResizable(el, { storageKey = null, gripClass = 'panel-resize
     }
   };
 
-  // 恢复上次调整的尺寸（夹进当前视口）
-  if (storageKey) {
+  // 恢复上次调整的尺寸（夹进当前视口）。
+  // disabled() 为真时不恢复：整页视图要让自己的 CSS 生效，不能被内联 width/height 压住。
+  const restore = () => {
+    if (!storageKey || (disabled && disabled())) return;
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
       if (saved && Number.isFinite(saved.width) && Number.isFinite(saved.height)) {
@@ -168,7 +197,8 @@ export function makeResizable(el, { storageKey = null, gripClass = 'panel-resize
     } catch {
       /* 忽略坏数据 */
     }
-  }
+  };
+  restore();
 
   const grip = document.createElement('div');
   grip.className = gripClass;
@@ -179,6 +209,7 @@ export function makeResizable(el, { storageKey = null, gripClass = 'panel-resize
   grip.addEventListener('dblclick', reset);
   grip.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
+    if (disabled && disabled()) return;
     event.stopPropagation();
     event.preventDefault();
     const startX = event.clientX;
@@ -217,4 +248,6 @@ export function makeResizable(el, { storageKey = null, gripClass = 'panel-resize
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   });
+
+  return { reset, restore };
 }
