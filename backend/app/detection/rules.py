@@ -151,7 +151,7 @@ RULE_CATALOG: List[Dict[str, Any]] = [
     {
         "rule_id": "security_host_changed",
         "source": "NC GET /host 与资产基线对比（SecurityDetector）",
-        "trigger": "已知 MAC 的接入设备/端口/IP 与基线不一致",
+        "trigger": "已知 MAC 的接入设备/端口变化（IP 变化默认忽略，静态 IP 可开 SECURITY_ALERT_ON_IP_CHANGE）",
         "severity": "warning",
         "recovery": "恢复原接入位置，或管理员确认新位置",
         "dedup_key": "security_host_changed:<mac>",

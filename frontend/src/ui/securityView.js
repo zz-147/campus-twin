@@ -142,10 +142,14 @@ export class SecurityView {
         const status = String(asset.status || 'pending');
         const statusLabel = STATUS_LABELS[status] || status;
         const access = [asset.device_name, asset.interface].filter(Boolean).join(' / ') || '—';
+        const baseline = [asset.device_name, asset.interface, asset.ip].filter(Boolean).join(' / ');
+        const current = [asset.last_device_name, asset.last_interface, asset.last_ip]
+          .filter(Boolean)
+          .join(' / ');
         const location =
-          status === 'known'
-            ? ''
-            : `<div class="ops-muted">当前：${esc([asset.last_device_name, asset.last_interface, asset.last_ip].filter(Boolean).join(' / ') || '—')}</div>`;
+          current && current !== baseline
+            ? `<div class="ops-muted">当前：${esc(current)}</div>`
+            : '';
         const actions = [
           status !== 'known'
             ? `<button type="button" class="btn small ghost" data-action="confirm" data-mac="${esc(asset.mac)}">确认</button>`

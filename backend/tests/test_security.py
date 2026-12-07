@@ -133,6 +133,28 @@ def test_known_host_move_creates_changed_alert_and_confirm_clears(tmp_path):
     assert [event.dedup_key for event in cleared] == [changed.dedup_key]
 
 
+def test_ip_change_alone_is_not_an_alert_by_default(tmp_path):
+    """DHCP 环境下 IP 变化是正常的：只换 IP、不换端口不告警。"""
+    detector, _, _, _ = make_detector(tmp_path)
+    detector.evaluate(result_with(pc("00E0.1111.0001", ip="10.0.20.10")), [])
+
+    moved_ip = pc("00E0.1111.0001", ip="10.0.20.11")
+    alerts, _ = detector.evaluate(result_with(moved_ip), [])
+
+    assert not any(alert.alert_type == "security_host_changed" for alert in alerts)
+
+
+def test_ip_change_alerts_when_static_network_enabled(tmp_path):
+    detector, _, _, _ = make_detector(tmp_path, security_alert_on_ip_change=True)
+    detector.evaluate(result_with(pc("00E0.1111.0001", ip="10.0.20.10")), [])
+
+    moved_ip = pc("00E0.1111.0001", ip="10.0.20.11")
+    alerts, _ = detector.evaluate(result_with(moved_ip), [])
+
+    changed = next(alert for alert in alerts if alert.alert_type == "security_host_changed")
+    assert "IP" in changed.detail
+
+
 def test_ip_conflict_detected_from_raw_hosts(tmp_path):
     detector, _, _, _ = make_detector(tmp_path)
     pc1 = pc("00E0.1111.0001", ip="10.0.20.10", hostname="PC-1")

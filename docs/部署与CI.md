@@ -143,6 +143,7 @@ compose 通过 `${VAR:-默认值}` 注入，密钥不落文件；可在根目录
 | `SECURITY_ENABLED` | `true` | 安全事件模块总开关（非法接入 / 位置变化 / IP 冲突 + 演练） |
 | `SECURITY_ASSET_AUTOSEED` | `true` | 首次运行把当前 `/host` 当作资产基线；关掉后所有主机首次出现都会进“待确认” |
 | `SECURITY_CONFIRM_ROUNDS` | `3` | 真实安全事件连续 N 轮成立才告警（仿真演练立即触发） |
+| `SECURITY_ALERT_ON_IP_CHANGE` | `false` | DHCP 环境保持 false（只比接入设备/端口）；静态 IP 网络置 true 才把 IP 变化当安全事件 |
 | `SECURITY_SIMULATION_ENABLED` | `true` | 是否允许 `/api/debug/security/*` 注入 ARP/DDoS 演练事件 |
 | `API_TOKEN` | 空 | 服务调用令牌（MCP / CLI 等对后端的写请求）；开登录门禁又要 AI 执行写动作时必配 |
 | `BACKEND_API_TOKEN` | 空 | 仅无登录态服务调用（MCP / CLI / 定时任务）需要：Agent 调后端时携带，与 backend 的 `API_TOKEN` 同值；浏览器里的 AI 用当前登录用户的会话（身份委托），不需要它 |

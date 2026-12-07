@@ -272,6 +272,7 @@ class SecurityDetector:
                 )
                 continue
             diffs = self._location_diffs(asset, host)
+
             if diffs:
                 candidates[self._changed_key(mac)] = self._changed_alert(
                     host, mac, asset, diffs, result.source, observed_at, device_ids
@@ -598,17 +599,19 @@ class SecurityDetector:
             },
         )
 
-    @staticmethod
-    def _location_diffs(asset: Dict[str, Any], host: Host) -> List[str]:
-        pairs = (
+    def _location_diffs(self, asset: Dict[str, Any], host: Host) -> List[str]:
+        pairs = [
             (
                 "接入设备",
                 asset.get("device_name") or asset.get("device_id"),
                 host.connected_device_name or host.connected_device_id,
             ),
             ("端口", asset.get("interface"), host.connected_interface),
-            ("IP", asset.get("ip"), host.ip),
-        )
+        ]
+        # DHCP 环境默认不把 IP 变化当作接入位置异常（IP 仍会记入 last_ip 供追溯）；
+        # 静态 IP 网络可用 SECURITY_ALERT_ON_IP_CHANGE=true 打开强校验。
+        if self.settings.security_alert_on_ip_change:
+            pairs.append(("IP", asset.get("ip"), host.ip))
         diffs: List[str] = []
         for label, baseline, current in pairs:
             base_text = _text(baseline)

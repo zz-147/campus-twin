@@ -158,6 +158,9 @@ class Settings:
     security_asset_autoseed: bool = True
     # 真实安全事件连续 N 轮成立才告警（防 NC 单轮脏记录）。仿真演练立即触发。
     security_confirm_rounds: int = 3
+    # DHCP 环境下 IP 变化是正常的，默认只把“接入设备/端口变化”当作位置异常；
+    # 静态 IP 网络需要强约束时置 true，才会把 IP 变化也当安全事件。
+    security_alert_on_ip_change: bool = False
     # 是否允许 /api/debug/security/* 注入 ARP/DDoS 仿真演练事件。
     security_simulation_enabled: bool = True
     # 目标实体（设备/主机/链路）连续 N 轮不在采集结果里，它的 active 告警判定失效并清除；
@@ -383,6 +386,9 @@ class Settings:
                     "SECURITY_CONFIRM_ROUNDS",
                     float(cls.security_confirm_rounds),
                 )
+            ),
+            security_alert_on_ip_change=_env_bool(
+                "SECURITY_ALERT_ON_IP_CHANGE", cls.security_alert_on_ip_change
             ),
             security_simulation_enabled=_env_bool(
                 "SECURITY_SIMULATION_ENABLED", cls.security_simulation_enabled
