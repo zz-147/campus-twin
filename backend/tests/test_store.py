@@ -22,6 +22,17 @@ def test_wal_mode_enabled(tmp_path):
     assert stats["device_rows"] == 0
 
 
+def test_stats_hides_sensitive_meta(tmp_path):
+    """stats() 会经无鉴权的 /api/health 返回：敏感 meta 键必须过滤掉。"""
+    store = Store(str(tmp_path / "campus.db"))
+    store.init_db()
+    store.set_meta("auth_secret", "leak-me")
+    store.set_meta("schema_version", "9")
+    meta = store.stats()["meta"]
+    assert "auth_secret" not in meta
+    assert meta.get("schema_version") == "9"
+
+
 def test_snapshot_roundtrip(tmp_path):
     store = Store(str(tmp_path / "campus.db"))
     store.init_db()

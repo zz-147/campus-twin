@@ -25,6 +25,7 @@ from app.models import (
     Host,
     NetworkHealth,
     Topology,
+    collapse_same_nic,
     extract_list,
     extract_response,
     is_unreachable,
@@ -299,6 +300,60 @@ class TestRealNetconSamples:
         assert health.source == "netcon"
 
 
+def _nic_record(
+    host_id: str,
+    ip: str,
+    ping: str,
+    mac: Optional[str] = "00E0.B0A6.6CB6",
+    name: str = "PC-TS1",
+    last_updated: Optional[str] = None,
+) -> Host:
+    return Host.from_netcon({
+        "id": host_id, "hostName": name, "hostIp": ip, "hostMac": mac, "pingStatus": ping,
+        "connectedNetworkDeviceName": "SW-TS-2960", "connectedInterfaceName": "FastEthernet0/1",
+        "lastUpdated": last_updated,
+    })
+
+
+class TestCollapseSameNic:
+    """同一块网卡在 NC 里留下多条记录（主机换 IP 后旧地址记录 ping 永远失败）。"""
+
+    def test_stale_address_record_of_same_nic_is_dropped(self):
+        # 2026-12-06 campus-v2 实测的两条 PC-TS1：MAC 相同，新地址 ping 成功、旧地址失败
+        alive = _nic_record("PTT0810UX26uuid", "192.168.60.21", "SUCCESS")
+        stale = _nic_record("auto-747232604807", "192.168.40.21", "FAILURE")
+        other = _nic_record("PC-BR1-id", "192.168.80.10", "SUCCESS", mac="00E0.A1B2.C3D4", name="PC-BR1")
+
+        assert collapse_same_nic([stale, other, alive]) == [alive, other]  # 顺序保持
+        assert collapse_same_nic([alive, other, stale]) == [alive, other]
+
+    def test_newer_record_wins_when_both_answer(self):
+        """换 IP 后旧地址仍 ping 成功时，用 lastUpdated 更新的记录（2026-12-06 实测）。"""
+        old = _nic_record(
+            "PT-OLD", "192.168.40.21", "SUCCESS",
+            last_updated="2026-11-25 12:18:57",
+        )
+        new = _nic_record(
+            "PT-NEW", "192.168.40.27", "SUCCESS",
+            last_updated="2026-11-26 12:24:27",
+        )
+        assert collapse_same_nic([old, new]) == [new]
+        assert collapse_same_nic([new, old]) == [new]
+
+    def test_when_nothing_answers_keep_nc_own_record(self):
+        down_auto = _nic_record("auto-1", "192.168.40.21", "FAILURE")
+        down_real = _nic_record("PTT0810UX26uuid", "192.168.60.21", "FAILURE")
+        # 主机真的关机：两条都失败，留 NC 自己的设备记录，只报一次离线
+        assert collapse_same_nic([down_auto, down_real]) == [down_real]
+
+    def test_hosts_without_mac_or_with_distinct_macs_are_untouched(self):
+        no_mac = _nic_record("auto-2", "192.168.40.21", "FAILURE", mac=None)
+        lower = _nic_record("id-lower", "192.168.60.21", "SUCCESS", mac="00e0.b0a6.6cb6")
+        stale = _nic_record("auto-1", "192.168.40.21", "FAILURE")
+        assert collapse_same_nic([no_mac]) == [no_mac]  # 没有 MAC 不参与合并
+        assert collapse_same_nic([stale, lower]) == [lower]  # MAC 大小写不敏感
+
+
 # --------------------------------------------------------------------------- #
 # NetconDriver（httpx.MockTransport，无需 PT 在线）
 # --------------------------------------------------------------------------- #
@@ -383,6 +438,43 @@ class TestNetconDriverHttp:
         assert calls["tokens"] and all(token == "T-123" for token in calls["tokens"])
         assert driver.login_count == 1
         assert result.metrics == []  # NC 不提供计数器，指标交给 simulator
+
+    def test_same_nic_host_records_are_merged_on_collect(self):
+        """NC /host 里 PC-TS1 有新旧两条记录（MAC 相同）：只保留 ping 成功的新地址那条。"""
+        hosts_payload = {
+            "response": [
+                {"id": "PTT0810UX26uuid", "hostName": "PC-TS1", "hostIp": "192.168.60.21",
+                 "hostMac": "00E0.B0A6.6CB6", "pingStatus": "SUCCESS", "hostType": "Pc",
+                 "connectedNetworkDeviceName": "SW-TS-2960", "connectedInterfaceName": "FastEthernet0/1"},
+                {"id": "auto-747232604807", "hostName": "PC-TS1", "hostIp": "192.168.40.21",
+                 "hostMac": "00E0.B0A6.6CB6", "pingStatus": "FAILURE", "hostType": "Pc",
+                 "connectedNetworkDeviceName": "SW-TS-2960", "connectedInterfaceName": "FastEthernet0/1"},
+            ],
+            "version": "1.0",
+        }
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/ticket"):
+                return _ticket_response()
+            if request.url.path.endswith("/host"):
+                return httpx.Response(200, json=hosts_payload)
+            response = _endpoint_response(request.url.path)
+            assert response is not None, "unexpected path: {}".format(request.url.path)
+            return response
+
+        async def scenario():
+            driver = NetconDriver(make_settings(), transport=httpx.MockTransport(handler))
+            try:
+                return await driver.collect(), driver
+            finally:
+                await driver.close()
+
+        result, driver = run_async(scenario())
+        assert result.ok is True
+        assert [(host.id, host.ip, host.ping_status) for host in result.hosts] == [
+            ("PTT0810UX26uuid", "192.168.60.21", "SUCCESS"),
+        ]
+        assert driver.hosts_last_count == 1
 
     def test_empty_dataset_is_not_an_error(self):
         """PT 当前 0 设备：除 ticket/count 外全部返回 {"version":"1.0"}。"""

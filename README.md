@@ -33,7 +33,7 @@
 ┌──────────────────────────▼───────────────────────────────┐
 │ 采集与检测后端  :8000（Python / FastAPI / httpx / SQLite）│
 │  · 5s 周期采集，驱动可插拔（netcon / simulator / replay）  │
-│  · 7 条检测规则 + 告警 incident 生命周期 + 降噪 + TTL     │
+│  · 9 类检测 + 5 类安全事件 + 依赖/隔离聚合 + 降噪 + TTL │
 │  · observed_at / source_ts 双时间基准                     │
 │  · REST + WebSocket 实时推送                              │
 └─────────────┬────────────────────────────┬───────────────┘
@@ -98,10 +98,18 @@ cd D:\zdsh\campus-twin\frontend
 npm run dev -- --port 5173
 
 # 4) 打开 http://127.0.0.1:5173/
+#    首次登录：admin / admin123（右上角用户区 → 登录；登录后请立即修改密码）
+#    不登录也能看大屏（只读）；写操作（告警处置 / 故障单 / 变更 / 巡检…）需要登录
 ```
 
 > 模型切换：编辑 `agent\.env` 的 `LLM_PROVIDER / LLM_BASE_URL / LLM_MODEL / LLM_API_KEY`
 > 即可在 DeepSeek / OpenAI / Ollama / mock（离线规则）之间切换，无需改代码。
+>
+> 浏览器里使用 AI 不需要额外令牌：确认执行 AI 提案时，Agent 会把当前登录用户的
+> `Authorization: Bearer` 会话透传给后端，后端按该用户的角色校验（只读账号会被 403 拒绝），
+> 审计也记在这个用户名下。只有**无登录态的服务调用**（MCP / CLI / 定时任务）才需要
+> `API_TOKEN`（后端）与 `BACKEND_API_TOKEN`（Agent，同值）。已有自动化脚本暂不需要登录时，
+> 设 `$env:AUTH_REQUIRED='false'` 可恢复旧的匿名写行为（操作人取 `X-Operator`）。
 
 ### 方式 B：Docker Compose（一键启动，2026-12-01 本机实测通过）
 
@@ -132,21 +140,50 @@ docker compose down
 
 ### 写接口门禁（安全加固）
 
-后端与 Agent 对所有**状态变更请求**（POST / DELETE / PUT / PATCH）统一实施两层防护：
+后端与 Agent 对所有**状态变更请求**（POST / DELETE / PUT / PATCH）统一实施多层防护：
 
 | 防护 | 行为 | 配置 |
 |---|---|---|
 | Origin 白名单 | 浏览器跨站伪造请求（Origin 不在白名单）→ `403`，防 CSRF：恶意网页借用户浏览器发起 AI 对话（消耗 LLM token）或确认设备级 action | 默认白名单：`5173`（大屏 dev）/ `5199`（构建产物预览）/ `8100`（同源部署）；用 `CORS_ORIGINS` / `AGENT_CORS_ORIGINS`（逗号分隔）覆盖 |
-| 可选 API_TOKEN | 非空时写请求必须携带 `X-API-Token` 头，否则 `401`（局域网/公网部署时启用） | 环境变量 `API_TOKEN`（后端）与 `AGENT_API_TOKEN`（Agent，回退读 `API_TOKEN` 可共用一个）；前端在控制台执行一次 `localStorage.setItem('api_token', '<令牌>')` 即自动携带 |
+| 登录会话（后端，默认开启） | 写请求要求身份：浏览器登录换 HMAC 会话令牌（`Authorization: Bearer`），按角色放行；未登录 → `401`，只读账号 → `403` | `AUTH_REQUIRED`（默认 `true`）、`SESSION_TTL_HOURS`（默认 12）、`ADMIN_INITIAL_USERNAME/PASSWORD`；登录页在右上角用户区 |
+| 可选 API_TOKEN | 配置后服务调用（Agent / MCP / CLI）的写请求必须携带 `X-API-Token`，否则 `401`（局域网/公网部署时启用） | 后端 `API_TOKEN`；Agent 调后端用 `BACKEND_API_TOKEN`（与后端同值）；Agent 自身入站门禁用 `AGENT_API_TOKEN`（可选，开启后前端聊天也要带令牌） |
 
-不带 `Origin` 头的请求（同机 CLI、服务间调用、测试脚本）直接放行——信任域为本机；
-GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达性）。防抖测试与门禁测试
-见 `backend/tests/test_security_guard.py`、`agent/tests/test_security_guard.py`。
+不带 `Origin` 头的请求（同机 CLI、服务间调用、测试脚本）不再仅凭“本机”就放行写操作：
+默认要求登录会话或服务令牌（可用 `AUTH_REQUIRED=false` 显式关掉）；GET 只读请求不设门禁
+（跨站读由 CORS 白名单限制浏览器可达性）。门禁与认证测试见
+`backend/tests/test_security_guard.py`、`backend/tests/test_auth.py`、
+`agent/tests/test_security_guard.py`。
+
+**AI 身份委托**：浏览器里的 AI 写操作不持有独立服务身份。前端调 Agent 时已经带了
+`Authorization: Bearer <会话令牌>`，Agent 在 `/api/actions/{id}/confirm` 执行确认动作时把它
+原样转发给后端（只在请求上下文里，不落库、不写日志）；后端按该用户的角色放行/拒绝，
+审计记的是登录用户名。这样 AI 能做什么，始终等于“当前操作人自己能做什么”。
 
 **其他安全设计**：AI action 确认协议（设备级操作需人工确认，600 秒 TTL）、
 审计日志（operator/action/target/result，含通知配置变更）、告警静默生效
 （同源复发 1 小时内不再通知，防止"静默后仍刷屏"）、密钥只存环境变量
 （`repr`/日志/异常消息均不落盘）、Webhook URL 响应只回 masked 值。
+
+### 登录与角色（账号权限）
+
+- **首次启动**自动建管理员（`ADMIN_INITIAL_USERNAME` / `ADMIN_INITIAL_PASSWORD`，默认
+  `admin` / `admin123`）；登录后立刻在右上角「用户区 → 修改密码」改掉，README 与启动日志
+  都会提醒。
+- **角色**：`admin` 管理员（全部写操作 + 账号管理）/ `operator` 值班员（运维写操作）/
+  `viewer` 只读（仅 GET；未登录的匿名访问同样只读）。大屏、拓扑、报表等查看不需要登录。
+- **会话**：HMAC-SHA256 签名，服务端不存会话状态；改密码 / 停用账号 / 改角色会把
+  `token_version` +1，使该账号已签发的令牌立即全部失效。登录失败按用户名限速（60 秒内
+  5 次失败 → `429`），口令 PBKDF2 存储、不落明文。
+- **账号管理页**（右上角 → 账号管理，仅管理员）：新建账号、改显示名 / 角色、停用 / 启用、
+  重置口令；用户名限 ASCII（要进 HTTP 头与审计），口令至少 6 位。
+- **审计**：登录成功 / 失败、改密、建号、改角色、停用、重置口令全部写入审计日志
+  （筛选族「登录与用户」）；被门禁拒绝的写请求也会留痕（operator=anonymous / result=rejected）。
+  AI 确认执行的写操作记在当前登录用户名下，和人工点击按钮的操作同一套审计。
+- **接口**：`POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/change-password`、
+  `GET/POST /api/users`、`PUT /api/users/{username}`、`POST /api/users/{username}/password`。
+- **兼容**：设 `AUTH_REQUIRED=false` 回到旧行为（匿名写，操作人取 `X-Operator`）；
+  浏览器里的 AI 用当前登录用户的会话（身份委托，不需要服务令牌）；MCP / CLI / 定时任务等
+  无登录态服务调用用 `X-API-Token`，服务令牌不能管理账号。
 
 ## 拓扑搭建助手（设计 → 搭建 → 运维闭环）
 
@@ -224,7 +261,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 |---|---|---|
 | 变更闭环 | 预检 → 经 NC 北向 API 下发 → 回读 NC 保存值逐字段核对 → 不一致自动回滚（回滚同样回读验证）；每次变更落 `change_records`（含变更前值）并写审计，可按记录一键回滚 | 左侧导航「变更管理」；`/api/changes` |
 | 设备纳管 | 带凭据把设备加入 NC 管理，同样留痕 | 「变更管理」页；`POST /api/changes/onboard` |
-| 故障单 | critical 告警自动建单（`INCIDENT_SEVERITIES`），认领 / 分派 / 备注 / 解决 / 关闭；关联告警恢复后自动置为已解决；SLA（`INCIDENT_SLA_MINUTES`，默认 60 分钟）与超时升级（`ESCALATION_MINUTES`，默认 30 / 60 / 120 分钟）只推送「升级」「违约」两类通知；统计 MTTA / MTTR 与超时单数 | 左侧导航「故障单」；`/api/incidents`、`/api/incidents/metrics` |
+| 故障单 | critical 告警自动建单（`INCIDENT_SEVERITIES`），认领 / 分派 / 备注 / 解决 / 关闭；关联告警恢复后自动置为已解决；SLA（`INCIDENT_SLA_MINUTES`，默认 60 分钟）与超时升级（`ESCALATION_MINUTES`，默认 30 / 60 / 120 分钟）从建单时刻起算、平台采不到数据的时段不计时，只推送「升级」「违约」两类通知；统计 MTTA / MTTR 与超时单数 | 左侧导航「故障单」；`/api/incidents`、`/api/incidents/metrics` |
 | 维护窗口 | 计划内维护期间，命中范围的告警不通知、不自动建单，告警列表标注维护中；支持每天 / 每周重复；窗口不改告警数据，结束后仍活跃的告警由下一轮对账自然建单 | 「故障单」页；`/api/maintenance-windows` |
 | 巡检检查表 | 巡检报告按固定口径逐项判定（设备 / 主机 / 告警 / 采集 / 变更 / 维护窗口）并折算 0–100 健康得分，结论不依赖大模型；历史报告保留最近 10 份可回看 | 「巡检报告」页；`/api/inspection/history` |
 | AI 运维变更角色 | Agent 新增运维变更子 Agent（规则提取参数，不依赖大模型）：下发网络级设置、回滚、纳管、故障单处置都只生成确认卡片，不直接执行 | 「AI 运维」页 |
@@ -234,7 +271,7 @@ GET 只读请求不设门禁（跨站读由 CORS 白名单限制浏览器可达�
 - 可下发的只有两类：网络级设置（NTP / Syslog / NetFlow / DNS / AAA）和设备纳管。PT 9.0.0 的 NC 上 QoS 策略接口返回畸形响应，平台不提供；NC 也不提供读取 running-config 或任意 CLI 下发。
 - 回读验证核对的是 NC 侧保存值；设备 running-config 是否生效需在设备 CLI 上人工确认（2026-12-05 实测时人工在设备 CLI 上核对过：下发后 3650、ISR4331、2960 的 running-config 随之变化）。
 - 开关：`NC_WRITE_ENABLED`（默认 true，设为 false 则所有变更接口返回 403，平台只读）；`AGENT_NETWORK_CHANGES`（默认 false，AI 助手发起的网络变更被后端拒绝，卡片如实显示拒绝原因并引导到「变更管理」页由人执行）。
-- 变更类接口同样经过写接口门禁（Origin 白名单 / 可选 `API_TOKEN`），`X-Operator` 头记入审计与变更记录。
+- 变更类接口同样经过写接口门禁（Origin 白名单 / 可选 `API_TOKEN` / 登录会话），`X-Operator` 头记入审计与变更记录。
 
 ## 目录结构
 

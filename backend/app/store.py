@@ -31,14 +31,17 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from app.collectors.base import CollectResult
 from app.models import Alert, MetricPoint, Topology, parse_speed_mbps
 
 logger = logging.getLogger("campus_twin.store")
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 11
+
+# meta 表里属于密钥、不能出现在任何诊断输出中的键（stats() 会经 /api/health 暴露）。
+SENSITIVE_META_KEYS = frozenset({"auth_secret"})
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS device_snapshots (
@@ -101,7 +104,10 @@ CREATE TABLE IF NOT EXISTS alerts (
     -- W9 数据管理：软删除（deleted_at 非空默认不出现在列表）+ 活跃告警静默
     deleted_at  REAL,
     status      TEXT NOT NULL DEFAULT 'open',
-    silenced_at REAL
+    silenced_at REAL,
+    -- v10 告警依赖抑制：非空 = 被上游设备级故障（device_unreachable/device_offline）抑制，
+    -- 值为父告警的 dedup_key。展示保留（可追溯），活跃统计里单独计数。
+    suppressed_by TEXT
 );
 
 CREATE TABLE IF NOT EXISTS metric_points (
@@ -177,6 +183,8 @@ CREATE TABLE IF NOT EXISTS incidents (
     alert_type       TEXT,
     device_id        TEXT,
     opened_at        REAL NOT NULL,
+    -- SLA / 超时升级的计时起点：建单时等于 opened_at，平台采不到数据的时段整体后移
+    clock_at         REAL,
     acknowledged_at  REAL,
     resolved_at      REAL,
     closed_at        REAL,
@@ -186,7 +194,9 @@ CREATE TABLE IF NOT EXISTS incidents (
     escalated_at     REAL,
     sla_breached_at  REAL,
     resolution       TEXT,
-    timeline         TEXT NOT NULL
+    timeline         TEXT NOT NULL,
+    -- 复盘里由人确认的"判断"部分（类别 / 根因 / 改进项…，JSON）；事实部分每次读取时现算，不落库
+    postmortem       TEXT
 );
 
 -- 真实运维 · 维护窗口：窗口内匹配对象的告警只记录、不通知、不建故障单
@@ -203,6 +213,63 @@ CREATE TABLE IF NOT EXISTS maintenance_windows (
     created_at  REAL NOT NULL
 );
 
+-- 可用率的分母：每分钟一行，记平台在这一分钟里真正采集到数据的时间，按对象类别分列。
+-- 某一轮 /host 接口失败时主机这轮等于没看到，所以主机与设备各记各的；
+-- 平台没运行、NC 不可达的时间不算"观测到可用"，也不进分母。
+CREATE TABLE IF NOT EXISTS observation_log (
+    bucket_start  INTEGER PRIMARY KEY,
+    device_sec    REAL NOT NULL DEFAULT 0,
+    host_sec      REAL NOT NULL DEFAULT 0,
+    link_sec      REAL NOT NULL DEFAULT 0
+);
+
+-- 不可用时长账本：每分钟 × 每个对象（device / host / link）一行。
+-- 每轮成功采集时，此刻仍活跃的不可用类告警对应的对象累加"距上一轮的时间"。
+-- 单独记账而不是从告警历史反推：告警明细只保留 ALERT_RETENTION_DAYS 天，账本可以留很久。
+CREATE TABLE IF NOT EXISTS downtime_log (
+    bucket_start  INTEGER NOT NULL,
+    entity_type   TEXT NOT NULL,
+    entity_id     TEXT NOT NULL,
+    entity_name   TEXT,
+    down_sec      REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (bucket_start, entity_type, entity_id)
+);
+
+-- 安全资产基线：MAC 为主键，known = 白名单，pending = 待确认，ignored = 忽略。
+-- 基线位置（hostname/ip/device/interface）与最近一次观测（last_*）分开存：
+-- 主机换端口/换 IP 时基线不动，管理员确认后才把 last_* 固化为新基线。
+CREATE TABLE IF NOT EXISTS security_assets (
+    mac              TEXT PRIMARY KEY,
+    status           TEXT NOT NULL DEFAULT 'pending',
+    source           TEXT NOT NULL DEFAULT 'learned',
+    hostname         TEXT,
+    ip               TEXT,
+    device_id        TEXT,
+    device_name      TEXT,
+    interface        TEXT,
+    last_hostname    TEXT,
+    last_ip          TEXT,
+    last_device_id   TEXT,
+    last_device_name TEXT,
+    last_interface   TEXT,
+    first_seen       REAL NOT NULL,
+    last_seen        REAL NOT NULL,
+    updated_at       REAL NOT NULL
+);
+
+-- 登录与角色：本地账号（用户名 ASCII、PBKDF2 口令、角色、令牌版本）。
+-- 改密码 / 停用账号把 token_version +1，该用户签发的所有会话令牌立即失效。
+CREATE TABLE IF NOT EXISTS users (
+    username      TEXT PRIMARY KEY,
+    display_name  TEXT,
+    role          TEXT NOT NULL DEFAULT 'viewer',
+    password_hash TEXT NOT NULL,
+    token_version INTEGER NOT NULL DEFAULT 0,
+    disabled      INTEGER NOT NULL DEFAULT 0,
+    created_at    REAL NOT NULL,
+    updated_at    REAL
+);
+
 CREATE INDEX IF NOT EXISTS idx_topology_captured ON topology_snapshots(captured_at DESC);
 CREATE INDEX IF NOT EXISTS idx_issues_active ON health_issues(active, last_seen DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_created ON alerts(created_at DESC);
@@ -213,7 +280,53 @@ CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log(action, created_at DESC
 CREATE INDEX IF NOT EXISTS idx_changes_created ON change_records(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_incidents_status ON incidents(status, opened_at DESC);
 CREATE INDEX IF NOT EXISTS idx_incidents_dedup ON incidents(dedup_key);
+CREATE INDEX IF NOT EXISTS idx_security_assets_status ON security_assets(status, last_seen DESC);
 """
+
+
+def _like_pattern(text: str) -> str:
+    """关键字子串匹配用的 LIKE 模式；转义 LIKE 自己的通配符，用户输入的 % _ 按字面匹配。"""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return "%{}%".format(escaped)
+
+
+def _audit_where(
+    *,
+    action: Optional[str] = None,
+    operator: Optional[str] = None,
+    result: Optional[str] = None,
+    since: Optional[float] = None,
+    until: Optional[float] = None,
+    keyword: Optional[str] = None,
+    prefixes: Sequence[str] = (),
+) -> Tuple[str, List[Any]]:
+    """审计查询的 WHERE 子句与参数（列表、计数、筛选项共用，保证口径一致）。"""
+    clauses: List[str] = ["1=1"]
+    params: List[Any] = []
+    if action:
+        clauses.append("action=?")
+        params.append(str(action))
+    if prefixes:
+        clauses.append("({})".format(" OR ".join("action LIKE ?" for _ in prefixes)))
+        params.extend("{}.%".format(prefix) for prefix in prefixes)
+    if operator:
+        clauses.append("operator=?")
+        params.append(str(operator))
+    if result:
+        clauses.append("result=?")
+        params.append(str(result))
+    if since is not None:
+        clauses.append("created_at>=?")
+        params.append(float(since))
+    if until is not None:
+        clauses.append("created_at<=?")
+        params.append(float(until))
+    text = (keyword or "").strip()
+    if text:
+        pattern = _like_pattern(text)
+        clauses.append("(target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')")
+        params.extend([pattern, pattern])
+    return " WHERE " + " AND ".join(clauses), params
 
 
 def _unique_entities(entities: Sequence[Any], id_attr: str, fallback_attr: str) -> List[Any]:
@@ -231,6 +344,18 @@ def _unique_entities(entities: Sequence[Any], id_attr: str, fallback_attr: str) 
         seen.add(key)
         unique.append(entity)
     return unique
+
+
+def _split_minutes(start: float, seconds: float) -> List[Tuple[int, float]]:
+    """把 ``[start, start+seconds)`` 按分钟桶切开：``[(分钟桶起点, 落在该桶内的秒数)]``。"""
+    pieces: List[Tuple[int, float]] = []
+    cursor = float(start)
+    end = cursor + float(seconds)
+    while cursor < end:
+        boundary = int(cursor // 60.0) * 60 + 60
+        pieces.append((boundary - 60, min(float(boundary), end) - cursor))
+        cursor = float(boundary)
+    return pieces
 
 
 class Store:
@@ -344,6 +469,37 @@ class Store:
 
         # v4 -> v5：变更记录 / 故障单 / 维护窗口三张表由 SCHEMA_SQL 的
         # CREATE TABLE IF NOT EXISTS 建好；告警的维护窗口抑制是读取时动态计算的，不加列。
+
+        # v5 -> v6：故障单增加计时起点 clock_at（SLA / 升级从建单时刻起算，
+        # 平台采不到数据的时段顺延）。存量故障单的计时起点就是它们的建单时刻。
+        incident_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(incidents)").fetchall()
+        }
+        if "clock_at" not in incident_columns:
+            conn.execute("ALTER TABLE incidents ADD COLUMN clock_at REAL")
+        conn.execute("UPDATE incidents SET clock_at=opened_at WHERE clock_at IS NULL")
+
+        # v6 -> v7：故障单增加复盘列 postmortem（JSON，可空；老单没有复盘就是 NULL）
+        if "postmortem" not in incident_columns:
+            conn.execute("ALTER TABLE incidents ADD COLUMN postmortem TEXT")
+
+        # v7 -> v8：可用率账本（observation_log / downtime_log）两张表由 SCHEMA_SQL 的
+        # CREATE TABLE IF NOT EXISTS 建好，没有存量数据可回填——可用率从升级后开始累计。
+
+        # v8 -> v9：users 表（登录与角色）由 SCHEMA_SQL 建好；初始管理员由 AuthService
+        # 在启动时 seed（表为空才建，口令来自 ADMIN_INITIAL_PASSWORD）。
+
+        # v9 -> v10：告警依赖抑制列 suppressed_by（父告警 dedup_key，可空）。
+        # 存量告警保持 NULL（未抑制），下一轮检测会重新计算。
+        alert_columns_v10 = {
+            row["name"] for row in conn.execute("PRAGMA table_info(alerts)").fetchall()
+        }
+        if "suppressed_by" not in alert_columns_v10:
+            conn.execute("ALTER TABLE alerts ADD COLUMN suppressed_by TEXT")
+
+        # v10 -> v11：安全资产基线 security_assets 由 SCHEMA_SQL 的
+        # CREATE TABLE IF NOT EXISTS 建好；首次运行时由 SecurityDetector 用
+        # 当前 /host 主机做 baseline seed，不需要迁移存量数据。
 
     def _backfill_metric_speed(self, conn: sqlite3.Connection) -> None:
         """迁移回填：用最近拓扑快照为历史指标补 speed_bps，并钳制越界旧值。
@@ -543,6 +699,110 @@ class Store:
                     (str(result.hosts_observed_at),),
                 )
 
+    def last_snapshot_at(self) -> Optional[float]:
+        """最近一次成功入库的时刻（``meta.last_snapshot_at``）；还没有记录时返回 None。
+
+        平台重启后用它判断"上一轮采集是多久以前"，故障单的 SLA / 升级计时据此跳过
+        没有采集到数据的时段。
+        """
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key='last_snapshot_at'"
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return float(row["value"])
+        except (TypeError, ValueError):
+            return None
+
+    def get_meta(self, key: str) -> Optional[str]:
+        """读一个 meta 键值（auth_secret 等服务自管的小状态）。"""
+        with self._db() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key=?", (str(key),)).fetchone()
+        return str(row["value"]) if row is not None and row["value"] is not None else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(key), str(value)),
+            )
+
+    # ------------------------------------------------------------------ #
+    # 安全资产基线（非法接入 / 位置变化检测）
+    # ------------------------------------------------------------------ #
+    def load_security_assets(self, status: Optional[str] = None) -> List[Dict[str, Any]]:
+        """安全资产列表；status 为空或 all 时返回全部，按最近观测倒序。"""
+        sql = "SELECT * FROM security_assets"
+        params: List[Any] = []
+        if status and status != "all":
+            sql += " WHERE status=?"
+            params.append(str(status))
+        sql += " ORDER BY last_seen DESC, mac"
+        with self._db() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_security_asset(self, mac: str) -> Optional[Dict[str, Any]]:
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT * FROM security_assets WHERE mac=?", (str(mac).upper(),)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def upsert_security_asset(self, asset: Dict[str, Any]) -> None:
+        """写入或更新一条资产（mac 必须存在）。"""
+        fields = (
+            "mac", "status", "source", "hostname", "ip", "device_id", "device_name",
+            "interface", "last_hostname", "last_ip", "last_device_id",
+            "last_device_name", "last_interface", "first_seen", "last_seen", "updated_at",
+        )
+        values = [asset.get(field) for field in fields]
+        placeholders = ", ".join("?" for _ in fields)
+        updates = ", ".join(
+            "{}=excluded.{}".format(field, field) for field in fields if field != "mac"
+        )
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO security_assets ({}) VALUES({}) "
+                "ON CONFLICT(mac) DO UPDATE SET {}".format(
+                    ", ".join(fields), placeholders, updates
+                ),
+                values,
+            )
+
+    def update_security_asset(self, mac: str, fields: Dict[str, Any]) -> int:
+        """按 MAC 更新指定字段，返回受影响行数（不存在时为 0）。"""
+        allowed = {
+            "status", "source", "hostname", "ip", "device_id", "device_name",
+            "interface", "last_hostname", "last_ip", "last_device_id",
+            "last_device_name", "last_interface", "first_seen", "last_seen", "updated_at",
+        }
+        patch = {key: value for key, value in (fields or {}).items() if key in allowed}
+        if not patch:
+            return 0
+        assignments = ", ".join("{}=?".format(key) for key in patch)
+        params = list(patch.values()) + [str(mac).upper()]
+        with self._db() as conn:
+            cursor = conn.execute(
+                "UPDATE security_assets SET {} WHERE mac=?".format(assignments), params
+            )
+            return cursor.rowcount or 0
+
+    def security_asset_counts(self) -> Dict[str, int]:
+        """资产状态计数：{total, known, pending, ignored}。"""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS cnt FROM security_assets GROUP BY status"
+            ).fetchall()
+        counts = {"known": 0, "pending": 0, "ignored": 0}
+        for row in rows:
+            counts[str(row["status"])] = int(row["cnt"])
+        counts["total"] = sum(counts.values())
+        return counts
+
     def load_latest_devices(self) -> List[Dict[str, Any]]:
         with self._db() as conn:
             rows = conn.execute(
@@ -571,7 +831,7 @@ class Store:
         "alert_type, severity, title, detail, dedup_key, device_id, link_id, "
         "issue_id, created_at, source, acknowledged, observed_at, source_ts, "
         "state, resolved_at, clear_reason, stale_source, deleted_at, status, "
-        "silenced_at"
+        "silenced_at, suppressed_by"
     )
 
     def save_alerts(self, alerts: Iterable[Alert]) -> int:
@@ -585,7 +845,7 @@ class Store:
             return 0
         with self._db() as conn:
             conn.executemany(
-                "INSERT INTO alerts ({}) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)".format(
+                "INSERT INTO alerts ({}) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)".format(
                     self._ALERT_COLUMNS
                 ),
                 [
@@ -610,6 +870,7 @@ class Store:
                         alert.deleted_at,
                         alert.status or "open",
                         alert.silenced_at,
+                        alert.suppressed_by,
                     )
                     for alert in items
                 ],
@@ -647,6 +908,25 @@ class Store:
                 (dedup_key,),
             ).fetchone()
         return _row_to_alert_dict(row) if row is not None else None
+
+    def update_alert_suppressions(self, mapping: Dict[str, Optional[str]]) -> int:
+        """批量更新 active 告警的依赖抑制标记（dedup_key -> 父 dedup_key / None）。
+
+        只更新值发生变化的行；父级恢复后传 ``None`` 清空。返回实际更新条数。
+        """
+        if not mapping:
+            return 0
+        changed = 0
+        with self._db() as conn:
+            for key, parent in mapping.items():
+                cursor = conn.execute(
+                    "UPDATE alerts SET suppressed_by=? "
+                    "WHERE dedup_key=? AND state='active' AND deleted_at IS NULL "
+                    "AND IFNULL(suppressed_by, '') != ?",
+                    (parent, key, parent or ""),
+                )
+                changed += cursor.rowcount
+        return changed
 
     def last_silenced_at(self, dedup_key: str) -> Optional[float]:
         """该 dedup_key 最近一次被静默的时间戳（不论该行后来是否恢复/删除）。
@@ -827,23 +1107,72 @@ class Store:
         action: Optional[str] = None,
         operator: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """审计列表（时间倒序，可按 action/operator 过滤）。"""
-        sql = (
-            "SELECT id, created_at, operator, action, target, detail, result "
-            "FROM audit_log WHERE 1=1"
+        """审计列表（时间倒序，可按 action/operator 过滤）。分页 / 更多筛选见 query_audit。"""
+        return self.query_audit(limit=limit, action=action, operator=operator)["items"]
+
+    def query_audit(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        *,
+        action: Optional[str] = None,
+        operator: Optional[str] = None,
+        result: Optional[str] = None,
+        since: Optional[float] = None,
+        until: Optional[float] = None,
+        keyword: Optional[str] = None,
+        prefixes: Sequence[str] = (),
+    ) -> Dict[str, Any]:
+        """审计查询（时间倒序 + 分页）：``{"total": 符合条件的总数, "items": 本页记录}``。"""
+        where, params = _audit_where(
+            action=action, operator=operator, result=result, since=since, until=until,
+            keyword=keyword, prefixes=prefixes,
         )
-        params: List[Any] = []
-        if action:
-            sql += " AND action=?"
-            params.append(action)
-        if operator:
-            sql += " AND operator=?"
-            params.append(operator)
-        sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
-        params.append(max(1, min(int(limit), 1000)))
         with self._db() as conn:
-            rows = conn.execute(sql, params).fetchall()
-        return [dict(row) for row in rows]
+            total = conn.execute("SELECT COUNT(*) FROM audit_log" + where, params).fetchone()[0]
+            rows = conn.execute(
+                "SELECT id, created_at, operator, action, target, detail, result FROM audit_log"
+                + where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                [*params, max(1, min(int(limit), 1000)), max(0, int(offset))],
+            ).fetchall()
+        return {"total": int(total), "items": [dict(row) for row in rows]}
+
+    def audit_facets(
+        self,
+        *,
+        since: Optional[float] = None,
+        until: Optional[float] = None,
+        keyword: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """筛选项的候选与计数。
+
+        只按时间 / 关键字收窄，不看动作、操作人、结果这几个筛选——这样下拉里显示的是
+        "放宽这一项后能有多少条"，切换筛选项时数字才有参照意义。
+        """
+        where, params = _audit_where(since=since, until=until, keyword=keyword)
+        with self._db() as conn:
+            actions = conn.execute(
+                "SELECT action, COUNT(*) AS n FROM audit_log" + where
+                + " GROUP BY action ORDER BY n DESC, action",
+                params,
+            ).fetchall()
+            operators = conn.execute(
+                "SELECT operator, COUNT(*) AS n FROM audit_log" + where
+                + " GROUP BY operator ORDER BY n DESC, operator",
+                params,
+            ).fetchall()
+            results = conn.execute(
+                "SELECT result, COUNT(*) AS n FROM audit_log" + where + " GROUP BY result",
+                params,
+            ).fetchall()
+            latest = conn.execute("SELECT MAX(created_at) FROM audit_log" + where, params).fetchone()
+        return {
+            "actions": [{"action": row["action"], "count": row["n"]} for row in actions],
+            "operators": [{"operator": row["operator"], "count": row["n"]} for row in operators],
+            "results": {str(row["result"] or ""): row["n"] for row in results},
+            "total": sum(int(row["n"]) for row in results),
+            "latest_at": latest[0] if latest is not None else None,
+        }
 
     # ------------------------------------------------------------------ #
     # 场景配置存储（W9）
@@ -958,7 +1287,11 @@ class Store:
         return [_row_to_alert_dict(row) for row in rows]
 
     def alert_stats(self, include_deleted: bool = False) -> Dict[str, int]:
-        """按状态统计告警数量（/api/health、/api/alerts 摘要用；默认不含软删除）。"""
+        """按状态统计告警数量（/api/health、/api/alerts 摘要用；默认不含软删除）。
+
+        ``suppressed``：active 告警里被上游设备级故障抑制的条数（单独计数，
+        不改变 active 口径——列表里仍可见，只是不算“新增噪声”）。
+        """
         counts = {"active": 0, "cleared": 0, "info": 0}
         sql = "SELECT state, COUNT(*) AS cnt FROM alerts"
         if not include_deleted:
@@ -966,11 +1299,17 @@ class Store:
         sql += " GROUP BY state"
         with self._db() as conn:
             rows = conn.execute(sql).fetchall()
+            filter_sql = "" if include_deleted else " AND deleted_at IS NULL"
+            suppressed_row = conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE state='active' "
+                "AND suppressed_by IS NOT NULL" + filter_sql
+            ).fetchone()
         total = 0
         for row in rows:
             counts[row["state"]] = row["cnt"]
             total += row["cnt"]
         counts["total"] = total
+        counts["suppressed"] = int(suppressed_row[0]) if suppressed_row else 0
         return counts
 
     def prune_alerts(self, retention_days: float) -> int:
@@ -1034,30 +1373,45 @@ class Store:
             "total": sum(counts),
         }
 
-    def alert_counts(self, hours: float = 24.0) -> Dict[str, int]:
-        """最近 N 小时告警按 alert_type 的计数（不含软删除）。"""
-        cutoff = time.time() - max(float(hours), 0.1) * 3600.0
+    def alert_counts(
+        self, hours: float = 24.0, *, include_info: bool = True, now: Optional[float] = None
+    ) -> Dict[str, int]:
+        """最近 N 小时告警按 alert_type 的计数（不含软删除）。
+
+        ``include_info=False`` 时不数"设备上线"这类提示事件（运维报表用）。
+        """
+        cutoff = (time.time() if now is None else float(now)) - max(float(hours), 0.1) * 3600.0
         with self._db() as conn:
             rows = conn.execute(
                 "SELECT alert_type, COUNT(*) AS cnt FROM alerts "
                 "WHERE created_at >= ? AND deleted_at IS NULL "
-                "GROUP BY alert_type ORDER BY cnt DESC",
+                + (" " if include_info else "AND state != 'info' ")
+                + "GROUP BY alert_type ORDER BY cnt DESC",
                 (cutoff,),
             ).fetchall()
         return {row["alert_type"]: row["cnt"] for row in rows}
 
-    def alert_flaps(self, hours: float = 24.0, top: int = 3) -> List[Dict[str, Any]]:
+    def alert_flaps(
+        self,
+        hours: float = 24.0,
+        top: int = 3,
+        *,
+        now: Optional[float] = None,
+        include_info: bool = True,
+    ) -> List[Dict[str, Any]]:
         """最近 N 小时按 dedup_key 统计告警次数（抖动最多的目标排前）。
 
         ``title`` 取自该 dedup_key 最新一行（SQLite 的裸列取自 MAX() 所在行），
         展示时用标题代替 ``host_down:auto-123`` 这样的内部键。
+        ``include_info=False`` 时不数"设备上线"这类提示事件（它们随 NC 重启出现，不是抖动）。
         """
-        cutoff = time.time() - max(float(hours), 0.1) * 3600.0
+        cutoff = (time.time() if now is None else float(now)) - max(float(hours), 0.1) * 3600.0
         with self._db() as conn:
             rows = conn.execute(
                 "SELECT dedup_key, title, MAX(created_at) AS last_at, COUNT(*) AS cnt FROM alerts "
                 "WHERE created_at >= ? AND dedup_key != '' AND deleted_at IS NULL "
-                "GROUP BY dedup_key ORDER BY cnt DESC, last_at DESC LIMIT ?",
+                + (" " if include_info else "AND state != 'info' ")
+                + "GROUP BY dedup_key ORDER BY cnt DESC, last_at DESC LIMIT ?",
                 (cutoff, max(int(top), 1)),
             ).fetchall()
         return [
@@ -1233,10 +1587,11 @@ class Store:
     # ------------------------------------------------------------------ #
     def create_incident(self, item: Dict[str, Any]) -> int:
         """新建故障单并返回 id；``timeline`` 为事件列表（JSON 落库）。"""
+        opened_at = float(item.get("opened_at") or time.time())
         with self._db() as conn:
             cursor = conn.execute(
                 "INSERT INTO incidents(dedup_key, title, severity, status, alert_type, device_id, "
-                "opened_at, sla_minutes, timeline) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "opened_at, clock_at, sla_minutes, timeline) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     item.get("dedup_key"),
                     str(item.get("title") or "")[:200],
@@ -1244,7 +1599,8 @@ class Store:
                     str(item.get("status") or "open"),
                     item.get("alert_type"),
                     item.get("device_id"),
-                    float(item.get("opened_at") or time.time()),
+                    opened_at,
+                    float(item.get("clock_at") or opened_at),
                     item.get("sla_minutes"),
                     _json_text(item.get("timeline") or []),
                 ),
@@ -1254,14 +1610,14 @@ class Store:
     def update_incident(self, incident_id: int, **fields: Any) -> Optional[Dict[str, Any]]:
         """更新故障单（timeline 传完整列表）。"""
         allowed = (
-            "status", "acknowledged_at", "resolved_at", "closed_at", "assignee",
-            "escalation_level", "escalated_at", "sla_breached_at", "resolution", "timeline",
+            "status", "acknowledged_at", "resolved_at", "closed_at", "assignee", "clock_at",
+            "escalation_level", "escalated_at", "sla_breached_at", "resolution", "timeline", "postmortem",
         )
         updates = {key: value for key, value in fields.items() if key in allowed}
         if updates:
             assignments = ", ".join("{}=?".format(key) for key in updates)
             values = [
-                _json_text(value) if key == "timeline" else value
+                _json_text(value) if key in ("timeline", "postmortem") else value
                 for key, value in updates.items()
             ]
             with self._db() as conn:
@@ -1314,6 +1670,265 @@ class Store:
         if incident.get("status") != "closed":
             return incident
         return incident if float(incident.get("opened_at") or 0) >= float(observed_at) - 1.0 else None
+
+    # ------------------------------------------------------------------ #
+    # 登录与角色：本地账号（业务规则在 app/auth.py，这里只管存取）
+    # ------------------------------------------------------------------ #
+    def count_users(self) -> int:
+        with self._db() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
+        return int(row[0] or 0)
+
+    def create_user(
+        self, username: str, password_hash: str, role: str, display_name: Optional[str] = None
+    ) -> None:
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO users(username, display_name, role, password_hash, token_version, "
+                "disabled, created_at) VALUES(?, ?, ?, ?, 0, 0, ?)",
+                (str(username), str(display_name or "") or None, str(role),
+                 str(password_hash), time.time()),
+            )
+
+    def get_user(self, username: str) -> Optional[Dict[str, Any]]:
+        """单个账号（含口令哈希与令牌版本，登录校验用；不要往外抛）。"""
+        with self._db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE username=?", (str(username),)).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        """账号清单（不含口令哈希），用户名正序。"""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT username, display_name, role, token_version, disabled, created_at, updated_at "
+                "FROM users ORDER BY username"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def update_user(self, username: str, **fields: Any) -> None:
+        """更新账号字段（role / display_name / disabled / token_version / password_hash）。"""
+        allowed = ("role", "display_name", "disabled", "token_version", "password_hash")
+        updates = {key: value for key, value in fields.items() if key in allowed}
+        if not updates:
+            return
+        updates["updated_at"] = time.time()
+        assignments = ", ".join("{}=?".format(key) for key in updates)
+        with self._db() as conn:
+            conn.execute(
+                "UPDATE users SET {} WHERE username=?".format(assignments),
+                [*updates.values(), str(username)],
+            )
+
+    # ------------------------------------------------------------------ #
+    # 真实运维：可用率账本（观测时长 / 不可用时长）+ 故障复盘要用的关联记录
+    # ------------------------------------------------------------------ #
+    #: 观测账本里各类别对应的列（类别取值与 pipeline.OUTAGE_ENTITY_TYPES 一致）
+    OBSERVATION_SCOPES = ("device", "host", "link")
+    _OBSERVED_COLUMNS = {"device": "device_sec", "host": "host_sec", "link": "link_sec"}
+    # 不可用与观测按分钟桶对齐后求和：同一分钟里的不可用不能多于同一类别的观测
+    _DOWNTIME_SUM = (
+        "SUM(MIN(d.down_sec, COALESCE(CASE d.entity_type "
+        "WHEN 'device' THEN o.device_sec WHEN 'host' THEN o.host_sec ELSE o.link_sec END, 0)))"
+    )
+
+    def add_observation(self, start: float, seconds: float, scopes: Sequence[str]) -> None:
+        """把 ``[start, start+seconds)`` 记为给定类别（device / host / link）的观测时长。
+
+        按分钟桶切开落库，统计时窗口也按分钟对齐，所以边缘不会多算或少算。
+        """
+        columns = [self._OBSERVED_COLUMNS[scope] for scope in scopes if scope in self._OBSERVED_COLUMNS]
+        if not columns or float(seconds) <= 0:
+            return
+        sql = (
+            "INSERT INTO observation_log(bucket_start, {cols}) VALUES(?, {marks}) "
+            "ON CONFLICT(bucket_start) DO UPDATE SET {sets}".format(
+                cols=", ".join(columns),
+                marks=", ".join("?" for _ in columns),
+                sets=", ".join("{0}={0}+excluded.{0}".format(name) for name in columns),
+            )
+        )
+        with self._db() as conn:
+            for bucket, part in _split_minutes(start, seconds):
+                conn.execute(sql, (bucket, *[part] * len(columns)))
+            # 第一次写账时记下起点：报表据此说明"这段时间之前没有账本数据"
+            conn.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES('availability_since', ?)",
+                (str(float(start)),),
+            )
+
+    def add_downtime(
+        self, start: float, seconds: float, entity_type: str, entity_id: str, entity_name: str
+    ) -> None:
+        """给某个对象记不可用时长（``[start, start+seconds)``，同样按分钟桶切开）。"""
+        if not entity_id or float(seconds) <= 0:
+            return
+        sql = (
+            "INSERT INTO downtime_log(bucket_start, entity_type, entity_id, entity_name, down_sec) "
+            "VALUES(?, ?, ?, ?, ?) ON CONFLICT(bucket_start, entity_type, entity_id) DO UPDATE SET "
+            "down_sec=down_sec+excluded.down_sec, entity_name=excluded.entity_name"
+        )
+        with self._db() as conn:
+            for bucket, part in _split_minutes(start, seconds):
+                conn.execute(
+                    sql, (bucket, str(entity_type), str(entity_id), str(entity_name or "")[:200], part),
+                )
+
+    def observation_series(
+        self, since: float, until: float, step: int = 3600, origin: int = 0
+    ) -> List[Dict[str, Any]]:
+        """观测账本按时间桶聚合（只含整分钟落在 ``[since, until)`` 内的桶，时间正序）。
+
+        ``[{bucket_start, device_sec, host_sec, link_sec}]``；``step`` 是桶宽（秒，60 的整数倍），
+        ``origin`` 是桶的对齐起点（统计窗口不一定整点开始，按窗口起点对齐才不会切出半个桶）。
+        """
+        width = max(60, int(step) // 60 * 60)
+        base = int(origin) // 60 * 60
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT ((bucket_start - ?) / ?) * ? + ? AS b, SUM(device_sec) AS device_sec, "
+                "SUM(host_sec) AS host_sec, SUM(link_sec) AS link_sec FROM observation_log "
+                "WHERE bucket_start>=? AND bucket_start<? GROUP BY b ORDER BY b",
+                (base, width, width, base, int(float(since) // 60) * 60, int(float(until) // 60) * 60),
+            ).fetchall()
+        return [
+            {
+                "bucket_start": int(row["b"]), "device_sec": float(row["device_sec"] or 0),
+                "host_sec": float(row["host_sec"] or 0), "link_sec": float(row["link_sec"] or 0),
+            }
+            for row in rows
+        ]
+
+    def downtime_by_entity(self, since: float, until: float) -> List[Dict[str, Any]]:
+        """不可用账本按对象汇总（不可用多的在前）：``[{entity_type, entity_id, entity_name, down_sec}]``。
+
+        ``entity_name`` 取窗口内最新一条记录的。
+        """
+        first, last = int(float(since) // 60) * 60, int(float(until) // 60) * 60
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT d.entity_type AS entity_type, d.entity_id AS entity_id, "
+                "(SELECT d2.entity_name FROM downtime_log d2 WHERE d2.entity_type=d.entity_type "
+                "AND d2.entity_id=d.entity_id AND d2.bucket_start>=? AND d2.bucket_start<? "
+                "ORDER BY d2.bucket_start DESC LIMIT 1) AS entity_name, "
+                "{sum} AS total_down FROM downtime_log d "
+                "LEFT JOIN observation_log o ON o.bucket_start=d.bucket_start "
+                "WHERE d.bucket_start>=? AND d.bucket_start<? "
+                "GROUP BY d.entity_type, d.entity_id ORDER BY total_down DESC, d.entity_type, d.entity_id"
+                .format(sum=self._DOWNTIME_SUM),
+                (first, last, first, last),
+            ).fetchall()
+        return [
+            {
+                "entity_type": row["entity_type"], "entity_id": row["entity_id"],
+                "entity_name": row["entity_name"], "down_sec": float(row["total_down"] or 0),
+            }
+            for row in rows
+        ]
+
+    def downtime_series(
+        self, since: float, until: float, step: int = 3600, origin: int = 0
+    ) -> List[Dict[str, Any]]:
+        """不可用账本按时间桶聚合：``[{bucket_start, down_sec, entities}]``（对象数 / 不可用秒数）。
+
+        ``step`` / ``origin`` 的含义同 :meth:`observation_series`。
+        """
+        width = max(60, int(step) // 60 * 60)
+        base = int(origin) // 60 * 60
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT ((d.bucket_start - ?) / ?) * ? + ? AS b, {sum} AS total_down, COUNT(*) AS entities "
+                "FROM downtime_log d LEFT JOIN observation_log o ON o.bucket_start=d.bucket_start "
+                "WHERE d.bucket_start>=? AND d.bucket_start<? GROUP BY b ORDER BY b"
+                .format(sum=self._DOWNTIME_SUM),
+                (base, width, width, base, int(float(since) // 60) * 60, int(float(until) // 60) * 60),
+            ).fetchall()
+        return [
+            {
+                "bucket_start": int(row["b"]),
+                "down_sec": float(row["total_down"] or 0),
+                "entities": int(row["entities"]),
+            }
+            for row in rows
+        ]
+
+    def prune_availability(self, before: float) -> int:
+        """删掉 ``before`` 之前的可用率账本（观测 + 不可用），返回删掉的行数。"""
+        cutoff = int(float(before) // 60) * 60
+        with self._db() as conn:
+            removed = conn.execute("DELETE FROM observation_log WHERE bucket_start<?", (cutoff,)).rowcount
+            removed += conn.execute("DELETE FROM downtime_log WHERE bucket_start<?", (cutoff,)).rowcount
+        return int(removed or 0)
+
+    def availability_started_at(self) -> Optional[float]:
+        """可用率账本的起点（第一次写账的时刻）；还没记过账返回 None。"""
+        with self._db() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key='availability_since'").fetchone()
+        if row is None:
+            return None
+        try:
+            return float(row["value"])
+        except (TypeError, ValueError):
+            return None
+
+    def alert_severity_counts(
+        self, hours: float = 24.0, *, now: Optional[float] = None
+    ) -> Dict[str, int]:
+        """最近 N 小时告警按级别的计数（不含软删除；只覆盖告警保留期内的部分）。"""
+        cutoff = (time.time() if now is None else float(now)) - max(float(hours), 0.0) * 3600.0
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT severity, COUNT(*) AS cnt FROM alerts "
+                "WHERE created_at >= ? AND deleted_at IS NULL AND state != 'info' "
+                "GROUP BY severity",
+                (cutoff,),
+            ).fetchall()
+        return {str(row["severity"] or ""): int(row["cnt"]) for row in rows}
+
+    def alerts_for_postmortem(
+        self,
+        dedup_key: Optional[str],
+        device_id: Optional[str],
+        *,
+        since: float,
+        until: float,
+        limit: int = 30,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """复盘用的关联告警，都按时间正序、不含已软删除的记录。
+
+        - ``own``：同一告警（同 dedup_key）近 30 天的历次发生，用来看"是不是老毛病"；
+        - ``related``：同一设备在故障窗口内出现的其它告警（伴生现象）。
+        """
+        cap = max(1, min(int(limit), 200))
+        own: List[Dict[str, Any]] = []
+        if dedup_key:
+            with self._db() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM alerts WHERE dedup_key=? AND created_at>=? AND deleted_at IS NULL "
+                    "ORDER BY created_at, id LIMIT ?",
+                    (dedup_key, float(until) - 30 * 86400.0, cap),
+                ).fetchall()
+            own = [dict(row) for row in rows]
+        related: List[Dict[str, Any]] = []
+        if device_id:
+            with self._db() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM alerts WHERE device_id=? AND created_at>=? AND created_at<=? "
+                    "AND deleted_at IS NULL AND (dedup_key IS NULL OR dedup_key<>?) "
+                    "ORDER BY created_at, id LIMIT ?",
+                    (device_id, float(since), float(until), dedup_key or "", cap),
+                ).fetchall()
+            related = [dict(row) for row in rows]
+        return {"own": own, "related": related}
+
+    def changes_in_window(self, since: float, until: float, limit: int = 20) -> List[Dict[str, Any]]:
+        """指定时间内执行过的变更（时间正序）。复盘用来看"故障发生前刚改过什么"。"""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM change_records WHERE created_at>=? AND created_at<=? "
+                "ORDER BY created_at, id LIMIT ?",
+                (float(since), float(until), max(1, min(int(limit), 100))),
+            ).fetchall()
+        return [_row_to_change(row) for row in rows]
 
     # ------------------------------------------------------------------ #
     # 真实运维：维护窗口
@@ -1384,9 +1999,12 @@ class Store:
                 "AS open_incidents, "
                 "(SELECT COUNT(*) FROM change_records) AS changes"
             ).fetchone()
+            # auth_secret 是会话签名密钥：stats() 会经由无鉴权的 /api/health 返回，
+            # 一旦泄露即可伪造任意用户（含 admin）的会话，因此在这里统一过滤。
             meta = {
                 item["key"]: item["value"]
                 for item in conn.execute("SELECT key, value FROM meta").fetchall()
+                if item["key"] not in SENSITIVE_META_KEYS
             }
         return {
             "db_path": self.db_path,
@@ -1442,6 +2060,7 @@ def _row_to_change(row: sqlite3.Row) -> Dict[str, Any]:
 def _row_to_incident(row: sqlite3.Row) -> Dict[str, Any]:
     item = dict(row)
     item["timeline"] = _json_loads(item.get("timeline"), [])
+    item["postmortem"] = _json_loads(item.get("postmortem"), None)
     return item
 
 

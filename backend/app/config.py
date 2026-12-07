@@ -130,6 +130,39 @@ class Settings:
     # 防抖：同一故障连续 N 轮采集异常才生成告警（1 = 关闭）。NC 会偶发单轮超时 /
     # Unreachable，不该每次都变成一条告警加一封通知；N=3 时真实故障约晚 10 秒告警。
     alert_confirm_rounds: int = 3
+    # 指标阈值告警（逗号分隔，格式 metric:threshold:severity；空 = 关闭）。
+    # 指标来自行为仿真（PT 不暴露计数器），默认阈值只在明确拥塞时触发。
+    metric_alert_rules: Tuple[str, ...] = (
+        "if_utilization_pct:85:warning",
+        "cpu_pct:70:warning",
+        "mem_pct:60:warning",
+    )
+    # 连续 N 轮超阈值才告警（与状态规则的 alert_confirm_rounds 独立）。
+    metric_alert_confirm_rounds: int = 3
+    # 抖动抑制：同一 dedup_key 在窗口内恢复达到 N 次后，新的复发告警只入库/展示、
+    # 不再发通知（避免“恢复-复发”循环刷屏）。0 = 关闭。
+    flap_suppress_window_seconds: float = 1800.0
+    flap_suppress_count: int = 3
+    # 设备隔离聚合：一台设备有 >= N 条链路同时中断，且「全部链路」或「全部上联」
+    # 都断开时，聚合升级为一条 critical「设备隔离」事件，链路与下游衍生告警统一
+    # 抑制在它下面。这样多链路同时中断只会产生一个根因（与 Zabbix/NCE 对齐）。
+    # 1 = 关闭（保持逐条链路告警）。
+    device_isolation_min_links: int = 2
+
+    # ---- 安全事件（Security）----
+    # 非法接入 / 接入位置变化 / IP 冲突：基于 NC /host 的真实 MAC/IP/端口数据。
+    # ARP 欺骗 / DDoS：PT 没有 ARP/DAI 日志与接口计数器，只能做仿真演练，
+    # 事件会明确标注 source=simulator，不冒充真实抓包检测。
+    security_enabled: bool = True
+    # 首次运行把当前 /host 当作资产基线（避免 15 台已知主机一次性变成“非法接入”）。
+    security_asset_autoseed: bool = True
+    # 真实安全事件连续 N 轮成立才告警（防 NC 单轮脏记录）。仿真演练立即触发。
+    security_confirm_rounds: int = 3
+    # DHCP 环境下 IP 变化是正常的，默认只把“接入设备/端口变化”当作位置异常；
+    # 静态 IP 网络需要强约束时置 true，才会把 IP 变化也当安全事件。
+    security_alert_on_ip_change: bool = False
+    # 是否允许 /api/debug/security/* 注入 ARP/DDoS 仿真演练事件。
+    security_simulation_enabled: bool = True
     # 目标实体（设备/主机/链路）连续 N 轮不在采集结果里，它的 active 告警判定失效并清除；
     # 默认 12 轮 = 1 分钟。0 = 关闭（在 NC 里删掉设备后，旧告警会永远挂着）。
     orphan_confirm_rounds: int = 12
@@ -146,6 +179,9 @@ class Settings:
     # 巡检报告的 AI 解读（结论 + 风险 + 建议）：生成报告时调 Agent 的 /api/summarize，
     # 拿不到就不带 ai_summary 字段；Agent 地址、令牌、超时沿用 notify_ai_summary 那几项。
     inspection_ai_summary: bool = True
+    # 运维报表定时推送间隔（小时）：每 N 小时生成一份运维报表并推送通知；0 = 关闭定时，
+    # 仍可在「运维报表」页随时查看与导出（GET /api/reports/ops）。
+    ops_report_interval_hours: int = 0
 
     # ---- W10 路径追踪 ----
     path_trace_cache_seconds: float = 120.0  # 同 source/dest 缓存 2 分钟
@@ -211,6 +247,17 @@ class Settings:
     # 超时升级阈值（分钟，逗号分隔）：未认领的故障单每到一级推送一次升级通知；留空 = 关闭。
     escalation_minutes: Tuple[int, ...] = (30, 60, 120)
 
+    # ---- 登录与角色 ----
+    # 写操作（POST/PUT/PATCH/DELETE）是否要求身份：浏览器会话令牌（登录换取）或服务令牌
+    # （X-API-Token，Agent / MCP / CLI 用）。GET 只读不设门禁。关掉后回到旧行为：写请求
+    # 匿名放行，操作人取 X-Operator 头（本机开发 / 已有自动化脚本用）。
+    auth_required: bool = True
+    # 首次建库时自动创建的管理员账号与初始口令（README 有说明，登录后请立即修改）。
+    admin_initial_username: str = "admin"
+    admin_initial_password: str = "admin123"
+    # 会话令牌有效期（小时）：到期后重新登录；改密码 / 停用账号会使旧令牌立即失效。
+    session_ttl_hours: float = 12.0
+
     @classmethod
     def from_env(cls) -> "Settings":
         """从环境变量构造配置；未设置的项使用本机开发默认值。"""
@@ -253,6 +300,9 @@ class Settings:
             ),
             inspection_ai_summary=_env_bool(
                 "INSPECTION_AI_SUMMARY", cls.inspection_ai_summary
+            ),
+            ops_report_interval_hours=int(
+                _env_float("OPS_REPORT_INTERVAL_HOURS", cls.ops_report_interval_hours)
             ),
             path_trace_cache_seconds=_env_float(
                 "PATH_TRACE_CACHE_SECONDS", cls.path_trace_cache_seconds
@@ -308,12 +358,55 @@ class Settings:
                 "AGENT_NETWORK_CHANGES", cls.agent_network_changes
             ),
             incident_severities=_env_list("INCIDENT_SEVERITIES", cls.incident_severities),
+            metric_alert_rules=_env_list("METRIC_ALERT_RULES", cls.metric_alert_rules),
+            metric_alert_confirm_rounds=int(
+                _env_float(
+                    "METRIC_ALERT_CONFIRM_ROUNDS",
+                    float(cls.metric_alert_confirm_rounds),
+                )
+            ),
+            flap_suppress_window_seconds=_env_float(
+                "FLAP_SUPPRESS_WINDOW_SECONDS", cls.flap_suppress_window_seconds
+            ),
+            flap_suppress_count=int(
+                _env_float("FLAP_SUPPRESS_COUNT", float(cls.flap_suppress_count))
+            ),
+            device_isolation_min_links=int(
+                _env_float(
+                    "DEVICE_ISOLATION_MIN_LINKS",
+                    float(cls.device_isolation_min_links),
+                )
+            ),
+            security_enabled=_env_bool("SECURITY_ENABLED", cls.security_enabled),
+            security_asset_autoseed=_env_bool(
+                "SECURITY_ASSET_AUTOSEED", cls.security_asset_autoseed
+            ),
+            security_confirm_rounds=int(
+                _env_float(
+                    "SECURITY_CONFIRM_ROUNDS",
+                    float(cls.security_confirm_rounds),
+                )
+            ),
+            security_alert_on_ip_change=_env_bool(
+                "SECURITY_ALERT_ON_IP_CHANGE", cls.security_alert_on_ip_change
+            ),
+            security_simulation_enabled=_env_bool(
+                "SECURITY_SIMULATION_ENABLED", cls.security_simulation_enabled
+            ),
             incident_sla_minutes=int(
                 _env_float("INCIDENT_SLA_MINUTES", float(cls.incident_sla_minutes))
             ),
             escalation_minutes=_env_int_list(
                 "ESCALATION_MINUTES", cls.escalation_minutes
             ),
+            auth_required=_env_bool("AUTH_REQUIRED", cls.auth_required),
+            admin_initial_username=_env_str(
+                "ADMIN_INITIAL_USERNAME", cls.admin_initial_username
+            ),
+            admin_initial_password=_env_str(
+                "ADMIN_INITIAL_PASSWORD", cls.admin_initial_password
+            ),
+            session_ttl_hours=_env_float("SESSION_TTL_HOURS", cls.session_ttl_hours),
         )
 
     def ensure_dirs(self) -> None:

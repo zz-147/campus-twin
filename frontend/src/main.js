@@ -33,6 +33,11 @@ import { PageViews } from './ui/pageViews.js';
 import { OpsViews } from './ui/opsViews.js';
 import { TopologyDesigner } from './ui/topologyDesigner.js';
 import { AiPanel } from './ui/aiPanel.js';
+import { AuditView } from './ui/auditView.js';
+import { ReportView } from './ui/reportView.js';
+import { SecurityView } from './ui/securityView.js';
+import { AuthUI } from './ui/auth.js';
+import { UsersView } from './ui/usersView.js';
 import { NewDevicesBanner } from './ui/newDevices.js';
 import { PathPanel } from './ui/pathPanel.js';
 import { ObservabilityPanel } from './ui/observability.js';
@@ -69,6 +74,11 @@ let obsPanel = null;
 let notifySettings = null;
 let pageViews = null;
 let opsViews = null;
+let auditView = null;
+let reportView = null;
+let securityView = null;
+let authUI = null;
+let usersView = null;
 let topologyDesigner = null;
 let designConfigDevice = null;
 let designAiActionId = null;
@@ -86,6 +96,10 @@ function boot() {
     },
     onResetView: () => scene?.resetView(),
     onDeselect: () => scene?.clearSelection(),
+    onRosterPick: (key) => {
+      const item = state.itemsByKey.get(key);
+      if (item) scene?.selectItem(item.key);
+    },
     onAlertDevice: (deviceName) => focusDeviceByName(deviceName),
     // W9：告警数据管理（删除/静默）+ 清空已恢复
     onAlertAction: (payload) => handleAlertAction(payload),
@@ -98,6 +112,43 @@ function boot() {
     // W16：通知设置对话框（飞书 Webhook 配置）
     onNotifyConfig: () => openNotifySettings(),
   });
+
+  // 自动旋转默认关闭：7×24 挂着的大屏不该持续占用 GPU；用户的选择持久化
+  try {
+    const rotateToggle = document.getElementById('toggle-rotate');
+    if (rotateToggle) {
+      rotateToggle.checked = localStorage.getItem('autoRotate') === '1';
+      rotateToggle.addEventListener('change', () => {
+        try {
+          localStorage.setItem('autoRotate', rotateToggle.checked ? '1' : '0');
+        } catch {
+          /* 忽略：隐私模式下 localStorage 可能不可用 */
+        }
+      });
+      // 系统开启「减少动态效果」时强制关闭并锁死
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        rotateToggle.checked = false;
+        rotateToggle.disabled = true;
+      }
+    }
+  } catch {
+    /* 忽略 */
+  }
+
+  // 告警面板折叠状态恢复
+  try {
+    hud.setAlertsCollapsed(localStorage.getItem('alertsPanelCollapsed') === '1');
+  } catch {
+    /* 忽略 */
+  }
+
+  // 两个浮窗的隐藏状态恢复
+  try {
+    hud.setAlertsHidden(localStorage.getItem('alertsPanelHidden') === '1');
+    hud.setDockHidden(localStorage.getItem('rightDockHidden') === '1');
+  } catch {
+    /* 忽略 */
+  }
 
   admin = new AdminClient();
   // 左侧导航 + 整页视图（拓扑/设备/告警中心/巡检；AI 复用右侧信息坞展开）
@@ -132,6 +183,38 @@ function boot() {
       return device?.hostname || resolveDeviceName(deviceId);
     },
   });
+  // 审计日志整页：所有写操作留痕（含被门禁拒绝的请求），可筛选 / 分页 / 导出
+  auditView = new AuditView(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+  });
+  // 运维报表整页：可用率 / 故障单 / 变更 / 告警 / 维护窗口 / 被拒请求，按 24 小时 / 7 天 / 30 天切换
+  reportView = new ReportView(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+  });
+  // 安全事件整页：资产基线 / 非法接入 / 位置变化 / IP 冲突 / ARP·DDoS 演练
+  securityView = new SecurityView(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+  });
+  // 登录 / 账号入口：顶部用户区；账号管理整页只对管理员显示
+  authUI = new AuthUI(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+    onViewUsers: () => setView('users'),
+    onChanged: (user) => {
+      // 登录态变化时：停在账号页且已不是管理员 → 回大屏；仍是管理员则刷新列表
+      if ((document.body.dataset.view || 'dashboard') !== 'users') return;
+      if (user?.role === 'admin') usersView?.refresh();
+      else setView('dashboard');
+    },
+  });
+  usersView = new UsersView(document, {
+    admin,
+    onToast: (message, type) => hud?.toast(message, type),
+  });
+  authUI.init();
   setView('dashboard');
   // W16：通知设置对话框（懒创建 DOM；配置接口 404 时优雅降级）
   notifySettings = new NotifySettings(document, {
@@ -257,6 +340,12 @@ function boot() {
     get notifySettings() {
       return notifySettings;
     },
+    get auth() {
+      return authUI;
+    },
+    get usersView() {
+      return usersView;
+    },
   };
 
   updateDebugStats();
@@ -346,6 +435,7 @@ function applySnapshot(snapshot) {
   state.items = buildSceneItems(snapshot, state.liveAlerts);
   state.itemsByKey = new Map(state.items.map((item) => [item.key, item]));
   scene.applyItems(state.items, snapshot.topology?.links || []);
+  hud.setRosterItems(state.items);
   hud.updateStats(snapshot, { demo: state.demo });
   hud.setSceneMeta(snapshot.sceneMeta || {});
   hud.setNotifyStatus(snapshot.notifyStatus);
@@ -371,6 +461,7 @@ function refreshSceneFromSnapshot() {
   state.items = buildSceneItems(state.snapshot, state.liveAlerts);
   state.itemsByKey = new Map(state.items.map((item) => [item.key, item]));
   scene.applyItems(state.items, state.snapshot.topology?.links || []);
+  hud.setRosterItems(state.items);
   if (state.selectedKey) {
     hud.setSelectedItem(state.itemsByKey.get(state.selectedKey) || null);
   }
@@ -540,10 +631,21 @@ function focusDeviceByName(deviceName) {
 // W9：告警数据管理（删除 / 清空已恢复 / 静默，不依赖 Agent）
 // --------------------------------------------------------------------------- //
 function handleAdminError(error, actionLabel) {
+  const detail = String(error?.detail || '').trim();
+  if (error?.status === 401 || error?.kind === 'unauthorized') {
+    // 未登录 / 会话过期：直接弹登录框，别让人只看到一个看不懂的 401
+    authUI?.openLogin(true);
+    hud.toast(`${actionLabel}失败：${detail || '请先登录'}`, 'warn');
+    return;
+  }
+  if (error?.status === 403 || error?.kind === 'forbidden') {
+    hud.toast(`${actionLabel}失败：${detail || '没有权限'}`, 'error');
+    return;
+  }
   if (error?.kind === 'unsupported') {
     hud.toast(`后端 W9 接口尚未就绪：${actionLabel}失败（404）`, 'warn');
   } else {
-    hud.toast(`${actionLabel}失败：${error?.message || error}`, 'error');
+    hud.toast(`${actionLabel}失败：${detail || error?.message || error}`, 'error');
   }
 }
 
@@ -628,8 +730,13 @@ function setView(name) {
   if (view === 'ai') {
     hud?.switchTab('ai');
     aiPanel?.setExpanded(true);
+    // 清掉拖动/调大小留下的内联几何，让整页 CSS 生效（否则面板会缩在一侧）
+    hud?.setDockPageMode(true);
+    // 整页下历史会话是常驻左栏，进入时加载一次
+    aiPanel?.ensureHistoryLoaded();
   } else if (previous === 'ai' && view !== 'ai') {
     aiPanel?.setExpanded(false);
+    hud?.setDockPageMode(false);
   }
   if (view === 'alerts') pageViews?.refreshAlerts(state.snapshot);
   if (view === 'topology') pageViews?.refreshTopology(state.snapshot);
@@ -637,6 +744,10 @@ function setView(name) {
   if (view === 'inspection') pageViews?.refreshInspection(admin);
   if (view === 'changes') opsViews?.refreshChanges();
   if (view === 'incidents') opsViews?.refreshIncidents();
+  if (view === 'security') securityView?.refresh();
+  if (view === 'audit') auditView?.refresh();
+  if (view === 'reports') reportView?.refresh();
+  if (view === 'users') usersView?.refresh();
 }
 
 async function handleInspection(fromPage = false) {

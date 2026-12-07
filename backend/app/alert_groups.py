@@ -9,10 +9,11 @@ title, alert_ids, member_count, suppressed_count, first_seen, last_seen, members
 规则
 ====
 1. **归组**：同链路/同设备的告警归入一组；每组根因取成员中最高优先级：
-   ``link_down > device_unreachable > device_offline > host_down > health_issue > other``。
-2. **抑制**：若某组根因是 link_down/device_unreachable，则拓扑下游（BFS）设备/主机
-   的告警组会被该根因组吸收并标记 ``suppressed_by=group_id``（仅在展示层抑制：
-   不删除、不改变 active 状态）。
+   ``device_isolation > link_down > device_unreachable > device_offline >
+   host_down > health_issue > other``。
+2. **抑制**：若某组根因是 device_isolation/link_down/device_unreachable，则拓扑下游
+   设备/主机的告警组会被该根因组吸收并标记 ``suppressed_by=group_id``（仅在展示层
+   抑制：不删除、不改变 active 状态）。
 3. 无根因的独立告警单独成组（``suppressed_count=0``）。
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ import time
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 ROOT_CAUSE_PRIORITY: Dict[str, int] = {
+    "device_isolation": 5,
     "link_down": 4,
     "device_unreachable": 3,
     "device_offline": 2,
@@ -30,7 +32,7 @@ ROOT_CAUSE_PRIORITY: Dict[str, int] = {
 }
 SEVERITY_RANK: Dict[str, int] = {"critical": 3, "warning": 2, "info": 1}
 # 会触发“下游抑制”的根因类型
-SUPPRESSING_ROOT_CAUSES = ("link_down", "device_unreachable")
+SUPPRESSING_ROOT_CAUSES = ("device_isolation", "link_down", "device_unreachable")
 
 
 def _as_alert_dict(alert: Any) -> Dict[str, Any]:
@@ -42,22 +44,31 @@ def _as_alert_dict(alert: Any) -> Dict[str, Any]:
     return dict(alert)
 
 
-def _group_key(alert: Dict[str, Any], device_ids: Set[str]) -> tuple:
+def _group_key(
+    alert: Dict[str, Any],
+    device_ids: Set[str],
+    name_to_device: Dict[str, str],
+) -> tuple:
     alert_type = str(alert.get("alert_type") or "")
+
+    def resolve_device(value: Any) -> Optional[str]:
+        if not value:
+            return None
+        text = str(value)
+        return name_to_device.get(text, text)
+
     if alert_type == "link_down":
         return ("link", str(alert.get("link_id") or alert.get("dedup_key") or alert.get("id")))
-    if alert_type in ("device_unreachable", "device_offline"):
-        return ("device", str(alert.get("device_id") or alert.get("dedup_key")))
-    if alert_type == "health_issue":
-        device_id = alert.get("device_id")
-        if device_id and str(device_id) in device_ids:
-            return ("device", str(device_id))
-        return ("issue", str(alert.get("issue_id") or alert.get("dedup_key")))
-    if alert_type == "host_down":
-        device_id = alert.get("device_id")
-        if device_id and str(device_id) in device_ids:
-            return ("device", str(device_id))
-        return ("host", str(alert.get("dedup_key")))
+    if alert_type in ("device_isolation", "device_unreachable", "device_offline"):
+        device_id = resolve_device(alert.get("device_id"))
+        return ("device", str(device_id or alert.get("dedup_key")))
+    if alert_type in ("health_issue", "host_down"):
+        # health_issue 的 device_id 常是设备/主机名；host_down 可能因数据源差异也是名称
+        device_id = resolve_device(alert.get("device_id"))
+        if device_id and device_id in device_ids:
+            return ("device", device_id)
+        fallback = "issue" if alert_type == "health_issue" else "host"
+        return (fallback, str(alert.get("issue_id") or alert.get("dedup_key")))
     return ("alert", str(alert.get("dedup_key") or alert.get("id")))
 
 
@@ -101,6 +112,9 @@ def build_alert_groups(
     devices: Dict[str, Dict[str, Any]] = {}
     name_by_id: Dict[str, str] = {}
     ip_by_id: Dict[str, str] = {}
+    # 告警里的 device_id 可能是设备名/主机名（尤其 NC health_issue 的 issueSource），
+    # 统一映射回设备 UUID，才能跟上后端基于拓扑的抑制口径。
+    name_to_device: Dict[str, str] = {}
     for device in devices_raw:
         if not isinstance(device, dict):
             continue
@@ -108,11 +122,15 @@ def build_alert_groups(
         if not device_id:
             continue
         devices[device_id] = device
+        name_to_device[device_id] = device_id
         name_by_id[device_id] = str(
             device.get("hostname") or device.get("management_ip") or device_id
         )
+        if device.get("hostname"):
+            name_to_device[str(device["hostname"])] = device_id
         if device.get("management_ip"):
             ip_by_id[device_id] = str(device["management_ip"])
+            name_to_device[str(device["management_ip"])] = device_id
 
     links: Dict[str, Dict[str, Any]] = {}
     adjacency: Dict[str, Set[str]] = {}
@@ -128,11 +146,25 @@ def build_alert_groups(
             adjacency.setdefault(source_id, set()).add(target_id)
             adjacency.setdefault(target_id, set()).add(source_id)
 
+    # 主机告警/健康问题的 device_id 常是主机名，借 /host 的接入关系映射到设备 UUID
+    for host in snapshot.get("hosts") or []:
+        if not isinstance(host, dict):
+            continue
+        device_id = host.get("connected_device_id")
+        if not device_id and host.get("connected_device_name"):
+            device_id = name_to_device.get(str(host["connected_device_name"]))
+        if not device_id:
+            continue
+        for field in ("id", "hostname", "ip"):
+            value = host.get(field)
+            if value:
+                name_to_device.setdefault(str(value), str(device_id))
+
     device_ids = set(devices.keys())
     grouped: Dict[tuple, List[Dict[str, Any]]] = {}
     for raw_alert in alerts:
         alert = _as_alert_dict(raw_alert)
-        key = _group_key(alert, device_ids)
+        key = _group_key(alert, device_ids, name_to_device)
         grouped.setdefault(key, []).append(alert)
 
     # ---------- 1) 初步分组 ----------
@@ -155,8 +187,11 @@ def build_alert_groups(
             )
             for member in ranked:
                 device_id = member.get("device_id")
-                if device_id and str(device_id) in device_ids:
-                    root_device_id = str(device_id)
+                if not device_id:
+                    continue
+                resolved = name_to_device.get(str(device_id), str(device_id))
+                if resolved in device_ids:
+                    root_device_id = resolved
                     break
         if root_device_id:
             root_device_name = name_by_id.get(root_device_id) or root_device_id
@@ -188,7 +223,7 @@ def build_alert_groups(
             "first_seen": first_seen,
             "last_seen": last_seen,
             "members": [
-                _member_dict(member, name_by_id, suppressed_by=None)
+                _member_dict(member, name_by_id, suppressed_by=None, name_to_device=name_to_device)
                 for member in members
             ],
             "_key": key,
@@ -198,7 +233,9 @@ def build_alert_groups(
 
     # ---------- 2) 下游抑制（仅 active 状态；展示层）----------
     if state == "active":
-        groups = _apply_downstream_suppression(groups, adjacency, links, device_ids)
+        groups = _apply_downstream_suppression(
+            groups, adjacency, links, devices, device_ids, name_to_device
+        )
     for group in groups:
         group.pop("_key", None)
         group.pop("_device_ids", None)
@@ -223,9 +260,11 @@ def _member_dict(
     member: Dict[str, Any],
     name_by_id: Dict[str, str],
     suppressed_by: Optional[str],
+    name_to_device: Dict[str, str],
 ) -> Dict[str, Any]:
     device_id = member.get("device_id")
-    device_name = name_by_id.get(str(device_id)) if device_id else None
+    resolved = name_to_device.get(str(device_id), str(device_id)) if device_id else None
+    device_name = name_by_id.get(resolved) if resolved else None
     return {
         "id": member.get("id"),
         "alert_type": member.get("alert_type"),
@@ -260,6 +299,8 @@ def _title_for(
                 name or source, target
             )
         return "{} 链路中断".format(name)
+    if root_cause == "device_isolation":
+        return "{} 设备隔离".format(name)
     if root_cause == "device_unreachable":
         return "{} 不可达".format(name)
     if root_cause == "device_offline":
@@ -276,7 +317,9 @@ def _apply_downstream_suppression(
     groups: List[Dict[str, Any]],
     adjacency: Dict[str, Set[str]],
     links: Dict[str, Dict[str, Any]],
+    devices: Dict[str, Dict[str, Any]],
     device_ids: Set[str],
+    name_to_device: Dict[str, str],
 ) -> List[Dict[str, Any]]:
     """根因组抑制其直接下游设备/主机的告警组（仅展示层合并）。
 
@@ -315,19 +358,28 @@ def _apply_downstream_suppression(
                     value = link.get(key)
                     if value:
                         affected_ids.add(str(value))
+        if group["root_cause"] == "device_isolation" and group.get("root_device_id"):
+            # 设备隔离：设备本身 + 拓扑下游全部设备（与后端抑制口径一致）
+            isolated_id = str(group["root_device_id"])
+            affected_ids.add(isolated_id)
+            affected_ids |= _downstream_device_ids(isolated_id, adjacency, devices)
         if not affected_ids and group.get("root_device_id"):
             affected_ids.add(str(group["root_device_id"]))
         affected[group["group_id"]] = affected_ids
 
     claimed: Dict[str, str] = {}
     for group in groups:
-        group_devices = _group_device_ids_from_members(group)
+        group_devices = _group_device_ids_from_members(group, links, name_to_device)
         if not group_devices:
             continue
         for root in root_groups:
-            # 根因组不能抑制自己；但高优先级根因（排在前面的 link_down）可以
-            # 抑制另一个较低优先级根因组（如 device_unreachable）。
+            # 根因组不能抑制自己；且只允许优先级更高的根因吸收低优先级根因组
+            # （如 device_isolation > link_down > device_unreachable），避免互相抑制。
             if group["group_id"] == root["group_id"]:
+                continue
+            if ROOT_CAUSE_PRIORITY.get(root["root_cause"], -1) <= ROOT_CAUSE_PRIORITY.get(
+                group["root_cause"], -1
+            ):
                 continue
             if group_devices & affected.get(root["group_id"], set()):
                 claimed[group["group_id"]] = root["group_id"]
@@ -363,12 +415,70 @@ def _apply_downstream_suppression(
     return [group for group in groups if group["group_id"] not in suppressed_groups]
 
 
-def _group_device_ids_from_members(group: Dict[str, Any]) -> Set[str]:
+def _group_device_ids_from_members(
+    group: Dict[str, Any],
+    links: Dict[str, Dict[str, Any]],
+    name_to_device: Dict[str, str],
+) -> Set[str]:
     ids: Set[str] = set()
     for member in group.get("members", []):
         device_id = member.get("device_id")
         if device_id:
-            ids.add(str(device_id))
+            ids.add(name_to_device.get(str(device_id), str(device_id)))
+        # 链路告警本身没有 device_id，用链路两端参与下游归属判断
+        link_id = member.get("link_id")
+        if link_id:
+            link = links.get(str(link_id)) or {}
+            for key in ("source", "target"):
+                value = link.get(key)
+                if value:
+                    ids.add(str(value))
     if group.get("root_device_id"):
         ids.add(str(group["root_device_id"]))
     return ids
+
+
+def _downstream_device_ids(
+    root_id: str,
+    adjacency: Dict[str, Set[str]],
+    devices: Dict[str, Dict[str, Any]],
+) -> Set[str]:
+    """隔离设备的下游设备集合：以核心为根算最短跳数，取离核心更远且连通者。"""
+    if not adjacency:
+        return set()
+    cores = [
+        device_id
+        for device_id, device in devices.items()
+        if "core" in str(device.get("hostname") or "").lower()
+        or "核心" in str(device.get("hostname") or "")
+    ]
+    if not cores:
+        cores = [max(adjacency, key=lambda item: len(adjacency[item]))]
+    depths: Dict[str, int] = {}
+    queue: List[str] = []
+    for core in cores:
+        if core in adjacency:
+            depths[core] = 0
+            queue.append(core)
+    while queue:
+        current = queue.pop(0)
+        for peer in adjacency.get(current, set()):
+            if peer not in depths:
+                depths[peer] = depths[current] + 1
+                queue.append(peer)
+    root_depth = depths.get(root_id)
+    if root_depth is None:
+        return set()
+    affected: Set[str] = set()
+    visited = {root_id}
+    queue = [root_id]
+    while queue:
+        current = queue.pop(0)
+        for peer in adjacency.get(current, set()):
+            if peer in visited:
+                continue
+            visited.add(peer)
+            if depths.get(peer, -1) > root_depth:
+                affected.add(peer)
+                queue.append(peer)
+    return affected

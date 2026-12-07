@@ -38,6 +38,7 @@ EXPECTED_TOOLS = {
     "get_network_settings",
     "get_changes",
     "get_incidents",
+    "get_ops_report",
 }
 
 
@@ -50,7 +51,7 @@ def _has_chinese(text: str) -> bool:
 # --------------------------------------------------------------------------- #
 def test_tool_schemas_count_and_shape(toolkit: OpsToolkit) -> None:
     schemas = toolkit.schemas()
-    assert len(schemas) == 27
+    assert len(schemas) == 28
     names = {schema["function"]["name"] for schema in schemas}
     assert names == EXPECTED_TOOLS
     assert set(toolkit.tool_names()) == EXPECTED_TOOLS
@@ -103,6 +104,7 @@ def test_every_tool_returns_ok_envelope(toolkit: OpsToolkit) -> None:
         "trace_path": {"source_ip": "192.168.20.10", "dest_ip": "192.168.50.10"},
         "get_alert_groups": {},
         "get_notify_status": {},
+        "get_ops_report": {},
         "search_knowledge": {"query": "2960 上联核心怎么配"},
     }
     for name, args in arguments.items():
@@ -409,6 +411,7 @@ def test_tools_tolerate_backend_failure() -> None:
         "trace_path": {"source_ip": "192.168.20.10", "dest_ip": "192.168.50.10"},
         "get_alert_groups": {},
         "get_notify_status": {},
+        "get_ops_report": {},
     }.items():
         envelope = toolkit.call(name, args)
         assert envelope["ok"] is False, name

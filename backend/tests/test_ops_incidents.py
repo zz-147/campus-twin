@@ -108,8 +108,11 @@ def test_reconcile_creates_incident_only_for_eligible_alerts(tmp_path):
     assert incident["dedup_key"] == "host_down:h1"
     assert incident["status"] == "open"
     assert incident["severity"] == "critical"
-    # opened_at 取告警首次发生时间：SLA 从故障发生起算，而不是从建单起算
-    assert incident["opened_at"] == T0 - 600
+    # 建单时刻就是计时起点：SLA / 升级从建单起算。这条告警 10 分钟前就发生了，
+    # 如果按"首次发生"算，平台停机期间积压的告警一建单就已经超时
+    assert incident["opened_at"] == T0
+    assert incident["clock_at"] == T0
+    assert "已持续约 10 分钟" in incident["timeline"][0]["detail"]  # 持续多久如实记下
     assert incident["sla_minutes"] == 60
     assert incident["timeline"][0]["event"] == "opened"
     assert incident["assignee"] is None
@@ -117,6 +120,35 @@ def test_reconcile_creates_incident_only_for_eligible_alerts(tmp_path):
     # 幂等：同一告警不会重复建单
     assert service.reconcile(store.load_active_alerts())["created"] == 0
     assert len(store.load_incidents()) == 1
+
+
+def test_suppressed_derived_alerts_do_not_open_incidents(tmp_path):
+    """设备隔离根因建一张单；被它抑制的不可达/主机告警不再各自建单。"""
+    store, service, maintenance, notify, clock = make(tmp_path)
+    store.save_alert_events([
+        Alert(
+            alert_type="device_isolation",
+            severity="critical",
+            title="设备隔离：SW-DIST-A（3 条链路同时中断）",
+            dedup_key="device_isolation:d1",
+            device_id="d1",
+            observed_at=T0,
+            state="active",
+        )
+    ])
+    add_alert(store, "device_unreachable:d1", device_id="d1")
+    add_alert(store, "host_down:h1", device_id="d1")
+    store.update_alert_suppressions({
+        "device_unreachable:d1": "device_isolation:d1",
+        "host_down:h1": "device_isolation:d1",
+    })
+
+    stats = service.reconcile(store.load_active_alerts())
+
+    assert stats["created"] == 1
+    assert [item["dedup_key"] for item in store.load_incidents()] == [
+        "device_isolation:d1"
+    ]
 
 
 def test_disabled_severity_list_disables_auto_incidents(tmp_path):
@@ -173,8 +205,8 @@ def test_closed_incident_is_not_recreated_for_same_alert_occurrence(tmp_path):
 # --------------------------------------------------------------------------- #
 def test_lifecycle_transitions_and_metrics(tmp_path):
     store, service, maintenance, notify, clock = make(tmp_path)
-    add_alert(store, "host_down:h1")  # opened_at = T0 - 600
-    service.reconcile(store.load_active_alerts())
+    add_alert(store, "host_down:h1")
+    service.reconcile(store.load_active_alerts())  # 建单 = T0 = 计时起点
     incident_id = store.load_incidents()[0]["id"]
 
     with pytest.raises(IncidentError) as excinfo:
@@ -189,8 +221,9 @@ def test_lifecycle_transitions_and_metrics(tmp_path):
     assert acked["status"] == "acknowledged"
     assert acked["status_label"] == "处理中"
     assert acked["assignee"] == "zsj"  # 没指定责任人 = 认领人自己
-    assert acked["mtta_minutes"] == 20.0  # 故障发生(T0-600) → 认领(T0+600)
-    assert acked["sla_remaining_minutes"] == 40.0
+    assert acked["mtta_minutes"] == 10.0  # 建单(T0) → 认领(T0+10 分钟)
+    assert acked["sla_remaining_minutes"] == 50.0
+    assert acked["clock_paused_minutes"] == 0.0
     assert acked["breached"] is False
     with pytest.raises(IncidentError):  # 已认领
         service.acknowledge(incident_id, operator="zsj")
@@ -203,11 +236,11 @@ def test_lifecycle_transitions_and_metrics(tmp_path):
     with pytest.raises(IncidentError):
         service.add_note(incident_id, operator="同学A", note="   ")
 
-    clock.advance(50)
+    clock.advance(65)
     resolved = service.resolve(incident_id, operator="同学A", note="换了网线")
     assert resolved["status"] == "resolved"
     assert resolved["resolution"] == "换了网线"
-    assert resolved["mttr_minutes"] == 70.0
+    assert resolved["mttr_minutes"] == 75.0
     assert resolved["breached"] is False  # 没跑 check_escalations，不会回头补记
 
     closed = service.close(incident_id, operator="同学A", note="结单")
@@ -224,9 +257,9 @@ def test_lifecycle_transitions_and_metrics(tmp_path):
     assert metrics["total"] == 1
     assert metrics["unresolved"] == 0
     assert metrics["resolved"] == 1
-    assert metrics["mtta_minutes"] == 20.0
-    assert metrics["mttr_minutes"] == 70.0
-    assert metrics["sla_compliance"] == 0.0  # 70 分钟 > SLA 60 分钟
+    assert metrics["mtta_minutes"] == 10.0
+    assert metrics["mttr_minutes"] == 75.0
+    assert metrics["sla_compliance"] == 0.0  # 75 分钟 > SLA 60 分钟
     assert metrics["by_severity"] == {"critical": 1}
 
 
@@ -255,11 +288,11 @@ def test_manual_incident_and_close_resolved(tmp_path):
 # --------------------------------------------------------------------------- #
 def test_escalation_and_sla_breach_fire_once_each(tmp_path):
     store, service, maintenance, notify, clock = make(tmp_path)
-    add_alert(store, "host_down:h1")  # 已发生 10 分钟
-    service.reconcile(store.load_active_alerts())
+    add_alert(store, "host_down:h1")
+    service.reconcile(store.load_active_alerts())  # 建单 = T0 = 计时起点
     incident_id = store.load_incidents()[0]["id"]
 
-    clock.advance(20)  # 30 分钟：第 1 级升级
+    clock.advance(30)  # 建单 30 分钟：第 1 级升级
     assert service.check_escalations() == {"escalated": 1, "sla_breached": 0}
     assert events(notify) == ["incident_escalated"]
     assert notify.events[0]["tone"] == "warning"
@@ -275,7 +308,7 @@ def test_escalation_and_sla_breach_fire_once_each(tmp_path):
     ]
     incident = store.get_incident(incident_id)
     assert incident["escalation_level"] == 2
-    assert incident["sla_breached_at"] == T0 - 600 + 60 * 60  # 记的是真正越线的时刻
+    assert incident["sla_breached_at"] == T0 + 60 * 60  # 记的是真正越线的时刻
     assert [item["event"] for item in incident["timeline"]] == [
         "opened", "escalated", "sla_breached", "escalated",
     ]
@@ -296,6 +329,86 @@ def test_escalation_can_be_disabled(tmp_path):
     clock.advance(200)
     assert service.check_escalations() == {"escalated": 0, "sla_breached": 1}
     assert events(notify) == ["incident_sla_breached"]
+
+
+# --------------------------------------------------------------------------- #
+# 计时起点：积压的告警不追溯判超时；平台采不到数据的时段不计时
+# --------------------------------------------------------------------------- #
+def test_stale_alert_does_not_open_an_already_overdue_incident(tmp_path):
+    """平台停了三天，库里积压的 critical 告警重启后补建单：不能一建出来就"已超时 3 天"。"""
+    store, service, maintenance, notify, clock = make(tmp_path)
+    add_alert(store, "host_down:h1", observed_at=T0 - 3 * 86400)
+
+    service.reconcile(store.load_active_alerts())
+    incident = store.load_incidents()[0]
+    assert incident["opened_at"] == T0
+    assert incident["clock_at"] == T0
+    assert "已持续约 4320 分钟" in incident["timeline"][0]["detail"]  # 持续多久如实记下
+
+    assert service.check_escalations() == {"escalated": 0, "sla_breached": 0}
+    assert events(notify) == []
+    decorated = service.get(incident["id"])
+    assert decorated["sla_remaining_minutes"] == 60.0
+    assert decorated["breached"] is False
+
+    clock.advance(30)  # 建单 30 分钟后仍无人认领：这时才该升级
+    assert service.check_escalations() == {"escalated": 1, "sla_breached": 0}
+
+
+def test_collection_gap_pauses_clock_of_open_incidents(tmp_path):
+    store, service, maintenance, notify, clock = make(tmp_path, poll_interval=5.0)
+    add_alert(store, "host_down:h1")
+    add_alert(store, "link_down:l2", severity="critical")
+    service.reconcile(store.load_active_alerts())
+    by_key = {row["dedup_key"]: row for row in store.load_incidents()}
+    auto_id, resolved_id = by_key["host_down:h1"]["id"], by_key["link_down:l2"]["id"]
+
+    clock.advance(10)
+    service.resolve(resolved_id, operator="zsj", note="已处理")  # 已解决的单不再计时
+    last_ok_at = clock.now  # 最后一轮成功采集；之后平台停了 3 小时
+
+    clock.advance(60)
+    manual = service.create_manual(title="停机期间电话报障", operator="zsj")  # 中断 1 小时后建的单
+    clock.advance(120)
+
+    # 采集恢复：距上一轮成功采集 180 分钟，扣掉 60 秒容忍 → 顺延 179 分钟
+    assert service.on_collection_ok(last_ok_at) == 2
+    auto = store.get_incident(auto_id)
+    assert auto["clock_at"] == pytest.approx(T0 + 179 * 60)
+    assert [item["event"] for item in auto["timeline"]] == ["opened", "clock_paused"]
+    decorated = service.get(auto_id)
+    assert decorated["timeline"][-1]["label"] == "计时顺延"
+    assert decorated["clock_paused_minutes"] == 179.0
+    assert decorated["sla_remaining_minutes"] == pytest.approx(49.0)  # 计时只走了 11 分钟
+    # 中断期间才建的单：只顺延它自己经历的那 2 小时，建单后计时从零开始
+    manual_row = store.get_incident(manual["id"])
+    assert manual_row["clock_at"] == pytest.approx(clock.now)
+    assert manual_row["timeline"][1]["event"] == "clock_paused"
+    # 已解决的单不动
+    resolved_row = store.get_incident(resolved_id)
+    assert resolved_row["clock_at"] == T0
+    assert [item["event"] for item in resolved_row["timeline"]] == ["opened", "resolved"]
+
+    assert service.check_escalations() == {"escalated": 0, "sla_breached": 0}
+    assert events(notify) == []
+
+    # 正常抖动（半分钟）不算中断；重启后没有上一轮记录也不顺延
+    previous = clock.now
+    clock.advance(0.5)
+    assert service.on_collection_ok(previous) == 0
+    assert service.on_collection_ok(None) == 0
+    assert store.get_incident(auto_id)["clock_at"] == auto["clock_at"]
+
+    # 采集周期很长时（每小时一轮），半小时的间隔是正常的，不能当成中断
+    slow_store, slow_service, _, _, slow_clock = make(tmp_path, poll_interval=3600.0)
+    add_alert(slow_store, "host_down:h9")
+    slow_service.reconcile(slow_store.load_active_alerts())
+    previous = slow_clock.now
+    slow_clock.advance(30)
+    assert slow_service.gap_tolerance_seconds == 7200.0
+    assert slow_service.on_collection_ok(previous) == 0
+    slow_clock.advance(91)
+    assert slow_service.on_collection_ok(previous) == 1  # 超过 120 分钟才算中断
 
 
 # --------------------------------------------------------------------------- #
@@ -356,8 +469,8 @@ class StubDriver:
         return CollectResult(devices=devices, topology=topology, source="netcon", ok=True, errors={})
 
 
-def make_pipeline(tmp_path: Path):
-    settings = make_settings(tmp_path, alert_confirm_rounds=1)
+def make_pipeline(tmp_path: Path, **overrides: Any):
+    settings = make_settings(tmp_path, alert_confirm_rounds=1, **overrides)
     store = Store(settings.db_path)
     store.init_db()
     # 采集结果里的 observed_at 用的是真实时间，所以假时钟从"现在"起走
@@ -375,7 +488,7 @@ def make_pipeline(tmp_path: Path):
 
     pipeline = CollectorPipeline(
         settings=settings, store=store, driver=driver, broadcast=broadcast,
-        notify=notify, maintenance=maintenance, incidents=incidents,
+        notify=notify, maintenance=maintenance, incidents=incidents, clock=clock,
     )
     return pipeline, store, driver, notify, clock, maintenance, messages
 
@@ -405,6 +518,38 @@ def test_pipeline_creates_escalates_and_resolves_incidents(tmp_path):
         rows = store.load_incidents()
         assert rows[0]["status"] == "resolved"
         assert "Reachable" in rows[0]["resolution"]
+
+    asyncio.run(scenario())
+
+
+def test_pipeline_pauses_incident_clock_while_collection_is_down(tmp_path):
+    """平台停了 3 小时再启动：没人认领的故障单不会因为停机立刻"超时 3 小时"。"""
+    pipeline, store, driver, notify, clock, maintenance, messages = make_pipeline(
+        tmp_path, poll_interval=5.0,
+    )
+
+    async def scenario():
+        await pipeline.poll_once()  # 基线
+        driver.unreachable = True
+        await pipeline.poll_once()
+        incident_id = store.load_incidents()[0]["id"]
+        opened_clock = store.get_incident(incident_id)["clock_at"]
+
+        clock.advance(180)  # 平台停机 3 小时：期间一轮采集都没有
+        await pipeline.poll_once()  # 恢复后的第一轮
+        incident = store.get_incident(incident_id)
+        assert [item["event"] for item in incident["timeline"]] == ["opened", "clock_paused"]
+        # 扣掉 60 秒容忍后整体顺延：计时只往前走了约 1 分钟，离 30 分钟的升级线还远
+        assert incident["clock_at"] - opened_clock == pytest.approx(179 * 60)
+        assert events(notify) == []
+        remaining = pipeline.incidents.get(incident_id)["sla_remaining_minutes"]
+        assert 58.0 < remaining <= 60.0
+
+        # 平台恢复正常采集（每半分钟一轮）后计时照走：再过 31 分钟到第 1 级升级
+        for _ in range(62):
+            clock.advance(0.5)
+            await pipeline.poll_once()
+        assert events(notify) == ["incident_escalated"]
 
     asyncio.run(scenario())
 

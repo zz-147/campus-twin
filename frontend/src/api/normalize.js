@@ -268,6 +268,8 @@ export function normalizeAlert(raw = {}, origin = 'history') {
     // 维护窗口内：后端在告警上打的标注（数据不变，只是不通知、不自动建故障单）
     maintenance: Boolean(pick(raw, 'maintenance')),
     maintenanceWindow: str(pick(raw, 'maintenance_window', 'maintenanceWindow')),
+    // 依赖抑制：非空 = 被上游设备级故障抑制（值为父告警 dedup_key，仅展示与追溯）
+    suppressedBy: str(pick(raw, 'suppressed_by', 'suppressedBy')),
     observedAt,
     sourceTs: str(pick(raw, 'source_ts', 'sourceTs')),
     ts: observedAt,

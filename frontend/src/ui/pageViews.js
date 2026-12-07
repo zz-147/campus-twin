@@ -8,6 +8,24 @@
  */
 import { STATUS_META } from '../api/normalize.js';
 
+/** 告警类型的中文文案（未收录的显示原始 type） */
+const ALERT_TYPE_LABELS = {
+  device_isolation: '设备隔离',
+  host_down: '主机离线',
+  device_unreachable: '设备不可达',
+  device_offline: '设备离线',
+  link_down: '链路中断',
+  health_issue: '健康问题',
+  metric_high: '指标超阈值',
+  device_online: '设备上线',
+  link_up: '链路恢复',
+  security_rogue_host: '非法接入',
+  security_host_changed: '接入位置异常',
+  security_ip_conflict: 'IP 冲突',
+  security_arp_spoof: 'ARP 欺骗演练',
+  security_ddos: 'DDoS 演练',
+};
+
 const esc = (value) =>
   String(value ?? '—').replace(/[&<>"']/g, (ch) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -174,11 +192,16 @@ export class PageViews {
             const maintenance = entry.maintenance
               ? ` <span class="badge-cell warn">维护中${entry.maintenanceWindow ? `：${esc(entry.maintenanceWindow)}` : ''}</span>`
               : '';
+            // 依赖抑制：上游设备故障中，这条衍生告警只展示不通知
+            const suppressed = entry.suppressedBy
+              ? ' <span class="badge-cell">上游故障抑制</span>'
+              : '';
+            const typeLabel = ALERT_TYPE_LABELS[entry.alertType] || entry.alertType;
             return `<li class="page-alert-item${entry.maintenance ? ' maintenance' : ''}">
               <span class="page-alert-sev ${esc(entry.severity)}">${esc(entry.severity)}</span>
               <span class="page-alert-main">
                 <strong>${esc(entry.title)}</strong>
-                <small>${esc(fmtTime(entry))} · ${esc(entry.alertType)}${stale}${maintenance}</small>
+                <small>${esc(fmtTime(entry))} · ${esc(typeLabel)}${stale}${maintenance}${suppressed}</small>
               </span>
               ${actions}
             </li>`;

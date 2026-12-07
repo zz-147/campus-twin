@@ -16,7 +16,8 @@
 - ``DELETE /api/alerts/{id}``         软删除已恢复告警（active 只能静默，不可删除）
 - ``POST /api/alerts/clear``          批量清空已恢复告警（scope=cleared|all_cleared）
 - ``POST /api/alerts/{id}/silence``   静默活跃告警；``POST /api/alerts/{id}/restore`` 撤销软删
-- ``GET  /api/audit``                 操作审计（operator/action/target/detail/time）
+- ``GET  /api/audit``                 操作审计（可筛选 / 分页；含被门禁拒绝的写请求）
+- ``GET  /api/audit/export.csv``      审计日志导出 CSV（筛选条件与列表一致）
 - ``POST /api/path-trace``           W10 路径追踪（NC flow-analysis，2 分钟缓存）
 - ``GET  /api/alerts/groups``         W10 告警根因分组 + 下游抑制（展示层）
 - ``POST /api/alerts/groups/{id}/ack`` 整组确认（审计）
@@ -26,7 +27,7 @@
 - ``POST /api/scene/buildings`` 等    场景写操作（X-Operator + 审计 + version++）
 - ``POST /api/debug/simulator/*``    仿真故障注入（仅仿真模式，用于演示/联调）
 - ``/api/changes/*``                 真实运维 · 变更闭环（能力查询 / 下发网络级设置 / 纳管 / 回滚 / 历史）
-- ``/api/incidents/*``               真实运维 · 故障单（自动建单 / 认领 / 分派 / 解决 / 关闭 / MTTA、MTTR）
+- ``/api/incidents/*``               真实运维 · 故障单（自动建单 / 认领 / 分派 / 解决 / 关闭 / MTTA、MTTR / 复盘）
 - ``/api/maintenance-windows``       真实运维 · 维护窗口（期间告警不通知、不建单）
                                      （以上三组端点实现在 app/api_ops.py）
 - ``WS   /ws``                       连接即推一份全量快照，之后每轮推快照 + 增量告警
@@ -47,7 +48,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
-from fastapi import Body, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    Body,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
@@ -55,7 +66,20 @@ from pydantic import BaseModel, Field
 from app import __version__
 from app.ai_summary import SummaryClient
 from app.alert_groups import build_alert_groups
+from app.api_auth import router as auth_router
 from app.api_ops import router as ops_router
+from app.auth import AuthService
+from app.audit import (
+    ACTION_FAMILIES,
+    ACTION_LABELS,
+    OPERATOR_LABELS,
+    action_label,
+    families,
+    family_key,
+    family_prefixes,
+    operator_label,
+    result_label,
+)
 from app.collectors.simulator import SimulatorDriver
 from app.config import BACKEND_DIR, Settings
 from app.incidents import IncidentService
@@ -63,8 +87,11 @@ from app.inspection import InspectionService
 from app.maintenance import MaintenanceService
 from app.nc_changes import ChangeService
 from app.notify import NotifyConfigError, NotifyService
+from app.ops_report import OpsReportService
 from app.path_trace import PathTraceService
 from app.pipeline import CollectorPipeline, build_drivers, iso_time
+from app.postmortem import PostmortemService
+from app.security import SecurityDetector, SecuritySimulator
 from app.schemas import (
     AlertClearRequest,
     BuildingCreate,
@@ -98,6 +125,12 @@ def normalize_operator(value: Optional[str]) -> str:
     """X-Operator 头规范化：默认 web-ui，最长 64 字符，用于审计。"""
     text = str(value or "").strip()
     return (text or "web-ui")[:64]
+
+
+# 审计"类型"筛选可选的族（Query 的 pattern 要在定义时给定，所以在这里拼好）
+_AUDIT_FAMILY_KEYS = "|".join(family["key"] for family in ACTION_FAMILIES)
+# 审计 CSV 一次最多导出的条数（分页取，避免一次把几万行读进内存）
+AUDIT_EXPORT_LIMIT = 5000
 
 
 class ConnectionManager:
@@ -355,9 +388,15 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         store = Store(settings.db_path)
+        # 先建表（幂等）：登录账号的 seed、场景 seed 都依赖表已就绪
+        store.init_db()
         app.state.store = store
         app.state.settings = settings
         app.state.manager = manager
+        # 登录与角色：本地账号 + 会话令牌；首次建库 seed 初始管理员（见 app/auth.py）
+        auth = AuthService(store, settings)
+        auth.ensure_admin()
+        app.state.auth = auth
         # W9：场景配置服务（首次访问自动 seed 默认 4 楼栋/12 设备）
         scene = SceneService(store)
         app.state.scene = scene
@@ -397,6 +436,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 logger.warning("持久化通知配置非法，回退 env 配置：%s", exc)
         app.state.notify = notify
         await notify.start()
+        # 安全事件：真实信号（非法接入/位置变化/IP 冲突）+ 仿真演练（ARP/DDoS）
+        security_sim = SecuritySimulator()
+        security = SecurityDetector(settings, store, simulator=security_sim)
+        app.state.security_sim = security_sim
+        app.state.security = security
         # 真实运维三件套：维护窗口（抑制通知）→ 故障单（自动建单 / 恢复 / 超时升级）
         # → 变更闭环（预检 → 下发 → 回读验证 → 自动回滚）
         maintenance = MaintenanceService(store)
@@ -405,6 +449,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         app.state.maintenance = maintenance
         app.state.incidents = incidents
         app.state.changes = changes
+        # 故障复盘：事实由平台数据汇总；"判断"部分的 AI 草稿走 Agent 摘要服务，拿不到就用规则模板
+        app.state.postmortem = PostmortemService(
+            store, incidents, summary_client=SummaryClient.from_settings(settings)
+        )
         pipeline = CollectorPipeline(
             settings=settings,
             store=store,
@@ -415,6 +463,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             notify=notify,
             maintenance=maintenance,
             incidents=incidents,
+            security=security,
         )
         app.state.pipeline = pipeline
         await pipeline.start()
@@ -429,9 +478,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         )
         app.state.inspection = inspection
         await inspection.start()
+        # 运维报表：「运维报表」页随时可查 / 可导出；OPS_REPORT_INTERVAL_HOURS > 0 时定时推送
+        reports = OpsReportService(store, incidents, settings, notify=notify)
+        app.state.reports = reports
+        await reports.start()
         try:
             yield
         finally:
+            await reports.stop()
             await inspection.stop()
             await pipeline.stop()
             await notify.stop()
@@ -449,6 +503,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.state.manager = manager
     # 真实运维端点（变更闭环 / 故障单 / 维护窗口）：实现在 app/api_ops.py
     app.include_router(ops_router)
+    app.include_router(auth_router)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
@@ -464,20 +519,117 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     # ------------------------------------------------------------------ #
     trusted_origins = {o.rstrip("/") for o in settings.cors_origins if o.strip()}
 
+    # 只读语义但用 POST 的接口（不产生状态变化），不进写门禁
+    READ_LIKE_POSTS = {"/api/path-trace"}
+    # 登录与自助改密本身就是换凭据：门禁放行，端点内部自己要求会话 / 写审计
+    AUTH_POSTS = {"/api/auth/login", "/api/auth/change-password"}
+    # 只有登录的管理员能动：服务令牌（X-API-Token）也不放行——改账号必须是有登录态的人
+    ADMIN_WRITE_PREFIXES = ("/api/users",)
+    # 只读但敏感：审计日志含操作人与操作详情，要求登录会话或服务令牌。
+    # GET 默认不设门禁（大屏数据匿名可读），这两个路径单独收紧。
+    READ_PROTECTED_PREFIXES = ("/api/audit", "/api/alerts/audit")
+
+    def _authorize_write(request: Request) -> "tuple[bool, Optional[str], Optional[tuple]]":
+        """写请求的身份判定：会话令牌 → 服务令牌 → （门禁关闭时）匿名放行。
+
+        返回 ``(放行?, 操作人, (状态码, 提示))``；拒绝时提示是给前端展示的中文。
+        """
+        auth: AuthService = getattr(app.state, "auth", None)
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer ") and auth is not None:
+            session = auth.session_from_header(authorization)
+            if session is None:
+                return False, None, (401, "登录会话无效或已过期，请重新登录")
+            if session.get("role") == "viewer":
+                return False, None, (403, "只读账号没有写权限，请联系管理员调整角色")
+            # 值班员打到 /api/users 的 403 由端点内的管理员校验给出（提示更具体）
+            return True, str(session.get("username") or ""), None
+        api_token = str(getattr(settings, "api_token", "") or "")
+        if api_token:
+            if request.headers.get("x-api-token", "") != api_token:
+                return False, None, (401, "缺少或错误的 X-API-Token")
+            if request.url.path.startswith(ADMIN_WRITE_PREFIXES):
+                return False, None, (403, "用户管理只能由管理员账号在页面上操作")
+            operator = normalize_operator(request.headers.get("x-operator")) or "api"
+            # 服务身份要进 HTTP 头与审计，必须是 ASCII（见 app/auth.py 的约定）
+            if any(ord(ch) > 127 for ch in operator):
+                return False, None, (400, "X-Operator 只能是 ASCII 字符")
+            return True, operator, None
+        if not getattr(settings, "auth_required", True):
+            # 门禁关闭（本机开发 / 已有自动化）：回到旧行为，操作人取 X-Operator 头
+            return True, normalize_operator(request.headers.get("x-operator")) or "web-ui", None
+        return False, None, (401, "请先登录后再执行写操作")
+
+    def _authorize_read(request: Request) -> "tuple[bool, Optional[str], Optional[tuple]]":
+        """敏感只读接口的身份判定：有效会话（任意角色）→ 服务令牌 → 门禁关闭时放行。"""
+        auth: AuthService = getattr(app.state, "auth", None)
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer ") and auth is not None:
+            session = auth.session_from_header(authorization)
+            if session is None:
+                return False, None, (401, "登录会话无效或已过期，请重新登录")
+            return True, str(session.get("username") or ""), None
+        api_token = str(getattr(settings, "api_token", "") or "")
+        if api_token and request.headers.get("x-api-token", "") == api_token:
+            return True, normalize_operator(request.headers.get("x-operator")) or "api", None
+        if not getattr(settings, "auth_required", True):
+            return True, normalize_operator(request.headers.get("x-operator")) or "web-ui", None
+        return False, None, (401, "查看审计日志需要先登录")
+
+    def _audit_denied(request: Request, action: str, detail: Dict[str, Any]) -> None:
+        """被门禁拒绝的写请求也留痕（operator=anonymous，result=rejected）。
+
+        审计是安全上"谁试图做什么"的唯一记录；写审计本身失败不能影响拒绝响应。
+        """
+        store = getattr(app.state, "store", None)
+        if store is None:  # lifespan 还没跑（例如直接调用端点函数）
+            return
+        try:
+            store.add_audit(
+                "anonymous", action, "{} {}".format(request.method, request.url.path[:120]),
+                detail, result="rejected",
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("被拒请求的审计写入失败", exc_info=True)
+
     @app.middleware("http")
     async def state_change_guard(request: Request, call_next):
+        path = request.url.path
         if request.method in ("POST", "DELETE", "PUT", "PATCH"):
             origin = request.headers.get("origin", "")
             if origin and origin.rstrip("/") not in trusted_origins:
+                _audit_denied(request, "access.denied", {
+                    "origin": origin[:200], "reason": "origin_not_allowed",
+                })
                 return JSONResponse(
                     {"detail": "跨站请求被拒绝：来源 {} 不在白名单".format(origin or "未知")},
                     status_code=403,
                 )
-            token_required = bool(getattr(settings, "api_token", ""))
-            if token_required:
-                supplied = request.headers.get("x-api-token", "")
-                if supplied != settings.api_token:
-                    return JSONResponse({"detail": "缺少或错误的 X-API-Token"}, status_code=401)
+            if path not in READ_LIKE_POSTS and path not in AUTH_POSTS:
+                allowed, operator, failure = _authorize_write(request)
+                if not allowed:
+                    status, detail = failure or (401, "请先登录")
+                    _audit_denied(request, "access.unauthorized", {
+                        "origin": origin[:200], "path": path[:120],
+                        "reason": "auth_failed", "status": status,
+                        # 只记有没有带令牌 / 会话，不记令牌内容
+                        "token_present": bool(request.headers.get("x-api-token")),
+                        "bearer_present": bool(request.headers.get("authorization")),
+                    })
+                    return JSONResponse({"detail": detail}, status_code=status)
+                # 操作人统一以身份为准（会话用户名 / 服务令牌的 X-Operator）：改写请求头，
+                # 各端点继续读 X-Operator，不给"会话是 A、头里写 B"的伪造留口子
+                if operator and operator.isascii():
+                    request.scope["headers"] = [
+                        (key, value) for key, value in request.scope["headers"]
+                        if key != b"x-operator"
+                    ] + [(b"x-operator", operator.encode("ascii"))]
+        elif request.method == "GET" and path.startswith(READ_PROTECTED_PREFIXES):
+            # 审计日志含操作人与详情：只读但敏感，匿名一律 401
+            allowed, _operator, failure = _authorize_read(request)
+            if not allowed:
+                status, detail = failure or (401, "查看审计日志需要先登录")
+                return JSONResponse({"detail": detail}, status_code=status)
         return await call_next(request)
 
     # ------------------------------------------------------------------ #
@@ -764,12 +916,18 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return {"available": bool(service and service.latest), "report": service.latest if service else None}
 
     @app.post("/api/inspection/run", tags=["inspection"])
-    async def inspection_run() -> Dict[str, Any]:
+    async def inspection_run(raw_request: Request) -> Dict[str, Any]:
         """立即执行一次巡检：生成报告、落盘并投递通知（通知未开启时只落盘）。"""
         service: Optional[InspectionService] = getattr(app.state, "inspection", None)
         if service is None:
             raise HTTPException(status_code=503, detail="巡检服务未就绪")
         report = await service.run_once(trigger="manual")
+        # 手动巡检可能触发对外推送，属于人的操作：留痕
+        app.state.store.add_audit(
+            normalize_operator(raw_request.headers.get("x-operator")), "inspection.run", "inspection",
+            {"score": report.get("score"), "grade": report.get("grade"),
+             "unreachable_devices": (report.get("devices") or {}).get("unreachable")},
+        )
         return {"ok": True, "report": report}
 
     @app.get("/api/inspection/history", tags=["inspection"])
@@ -922,20 +1080,101 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         logger.info("告警恢复 id=%s operator=%s", alert_id, operator)
         return {"restored": 1, "id": alert_id, "deleted_at": None}
 
+    def _audit_filters(
+        action: Optional[str] = Query(default=None, description="按 action 精确过滤，如 incident.ack"),
+        family: Optional[str] = Query(
+            default=None, pattern="^({})$".format(_AUDIT_FAMILY_KEYS),
+            description="按动作族过滤：" + " / ".join(family["key"] for family in ACTION_FAMILIES),
+        ),
+        operator: Optional[str] = Query(default=None, description="按操作人过滤"),
+        result: Optional[str] = Query(
+            default=None, pattern="^(ok|rejected)$", description="ok=成功，rejected=被拒",
+        ),
+        since: Optional[float] = Query(default=None, description="起始时间（epoch 秒，含）"),
+        until: Optional[float] = Query(default=None, description="结束时间（epoch 秒，含）"),
+        q: Optional[str] = Query(
+            default=None, min_length=1, max_length=100, description="对象 / 详情关键字（子串匹配）",
+        ),
+    ) -> Dict[str, Any]:
+        """审计列表与 CSV 导出共用的一组筛选参数（FastAPI 依赖）。"""
+        return {
+            "action": action, "operator": operator, "result": result,
+            "since": since, "until": until, "keyword": q,
+            "prefixes": family_prefixes(family),
+        }
+
     @app.get("/api/audit", tags=["audit"])
     @app.get("/api/alerts/audit", tags=["audit"], include_in_schema=False)
     def list_audit(
+        filters: Dict[str, Any] = Depends(_audit_filters),
         limit: int = Query(default=100, ge=1, le=1000),
-        action: Optional[str] = Query(default=None, description="按 action 过滤"),
-        operator: Optional[str] = Query(default=None, description="按 operator 过滤"),
+        offset: int = Query(default=0, ge=0),
     ) -> Dict[str, Any]:
-        """操作审计列表（所有告警管理/场景写操作，时间倒序）。"""
-        items = app.state.store.load_audit(
-            limit=limit, action=action, operator=operator
+        """操作审计（时间倒序，可筛选、分页）。
+
+        所有写操作都留痕：告警管理、场景与拓扑、故障单、变更、维护窗口、通知配置与
+        测试通知、手动巡检，以及被门禁拒绝的跨站 / 无令牌写请求（anonymous / rejected）。
+        ``facets`` 只按时间和关键字收窄，用来给筛选下拉提供候选与计数。
+        """
+        store = app.state.store
+        page = store.query_audit(limit=limit, offset=offset, **filters)
+        facets = store.audit_facets(
+            since=filters["since"], until=filters["until"], keyword=filters["keyword"],
         )
-        for item in items:
-            item["created_at_iso"] = iso_time(item.get("created_at"))
-        return {"count": len(items), "items": items}
+        # 每个动作属于哪一族：前端按族汇总下拉里的计数
+        facets["actions"] = [
+            {**row, "family": family_key(row.get("action"))} for row in facets["actions"]
+        ]
+        items = []
+        for row in page["items"]:
+            items.append({
+                **row,
+                "created_at_iso": iso_time(row.get("created_at")),
+                "action_label": action_label(row.get("action")),
+                "family": family_key(row.get("action")),
+                "operator_label": operator_label(row.get("operator")),
+                "result_label": result_label(row.get("result")),
+            })
+        return {
+            "count": len(items),
+            "total": page["total"],
+            "offset": offset,
+            "limit": limit,
+            "items": items,
+            "facets": {**facets, "latest_at_iso": iso_time(facets.get("latest_at"))},
+            "families": families(),
+            "labels": {"actions": ACTION_LABELS, "operators": OPERATOR_LABELS},
+        }
+
+    @app.get("/api/audit/export.csv", tags=["audit"])
+    def export_audit_csv(filters: Dict[str, Any] = Depends(_audit_filters)) -> Response:
+        """审计日志导出 CSV（带 BOM，Excel 直接打开中文不乱码；筛选条件与列表一致）。"""
+        store = app.state.store
+        family_labels = {family["key"]: family["label"] for family in ACTION_FAMILIES}
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["id", "时间", "操作人", "动作", "类型", "对象", "结果", "详情"])
+        for offset in range(0, AUDIT_EXPORT_LIMIT, 1000):
+            page = store.query_audit(limit=1000, offset=offset, **filters)["items"]
+            for row in page:
+                key = family_key(row.get("action")) or ""
+                writer.writerow([
+                    row.get("id"),
+                    iso_time(row.get("created_at")) or "-",
+                    operator_label(row.get("operator")),
+                    action_label(row.get("action")),
+                    family_labels.get(key, "-"),
+                    (row.get("target") or "").replace("\n", " "),
+                    result_label(row.get("result")),
+                    (row.get("detail") or "").replace("\r", "").replace("\n", " ")[:500],
+                ])
+            if len(page) < 1000:
+                break
+        return Response(
+            content="\ufeff" + buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="audit.csv"'},
+        )
 
     @app.get("/api/detection/rules", tags=["meta"])
     def detection_rules() -> Dict[str, Any]:
@@ -1210,6 +1449,135 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         return {"ok": True}
 
     # ------------------------------------------------------------------ #
+    # 安全事件：真实信号（非法接入/位置变化/IP 冲突）+ 仿真演练（ARP/DDoS）
+    # ------------------------------------------------------------------ #
+    @app.get("/api/security/overview", tags=["security"])
+    def security_overview() -> Dict[str, Any]:
+        """安全资产计数 + 活跃安全事件 + 当前演练事件（只读）。"""
+        store = app.state.store
+        return app.state.security.overview(store.load_active_alerts())
+
+    @app.get("/api/security/assets", tags=["security"])
+    def list_security_assets(
+        status: str = Query(
+            default="all", pattern="^(all|known|pending|ignored)$"
+        ),
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> Dict[str, Any]:
+        items = app.state.store.load_security_assets(status=status)[:limit]
+        return {"count": len(items), "status": status, "items": items}
+
+    @app.post("/api/security/assets/{mac}/confirm", tags=["security"])
+    def confirm_security_asset(
+        mac: str,
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """确认资产：新主机加入白名单 / 接受当前接入位置（审计）。"""
+        try:
+            asset = app.state.security.confirm_asset(mac)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="安全资产不存在：" + mac)
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.asset_confirm",
+            "security:{}".format(mac.upper()),
+            {"status": "known"},
+        )
+        return {"ok": True, "asset": asset}
+
+    @app.post("/api/security/assets/{mac}/ignore", tags=["security"])
+    def ignore_security_asset(
+        mac: str,
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """忽略资产：不再对它的接入/位置变化告警（审计）。"""
+        try:
+            asset = app.state.security.ignore_asset(mac)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="安全资产不存在：" + mac)
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.asset_ignore",
+            "security:{}".format(mac.upper()),
+            {"status": "ignored"},
+        )
+        return {"ok": True, "asset": asset}
+
+    @app.post("/api/debug/security/arp-spoof", tags=["debug"])
+    def inject_security_arp_spoof(
+        payload: Dict[str, Any],
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """注入 ARP 欺骗演练事件（仿真，非真实抓包；PT 无 ARP/DAI 日志）。"""
+        if not app.state.settings.security_simulation_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="安全演练注入已关闭（SECURITY_SIMULATION_ENABLED=false）",
+            )
+        host_ip = str(payload.get("host_ip") or "").strip()
+        fake_mac = str(payload.get("fake_mac") or "").strip()
+        if not host_ip or not fake_mac:
+            raise HTTPException(status_code=422, detail="缺少 host_ip / fake_mac")
+        try:
+            seconds = float(payload.get("seconds") or 300.0)
+            event = app.state.security_sim.inject_arp_spoof(
+                host_ip, fake_mac, seconds=min(max(seconds, 1.0), 86400.0)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.simulate_arp_spoof",
+            "security:{}".format(host_ip),
+            {"fake_mac": fake_mac, "seconds": event.expires_at - time.time()},
+        )
+        return {"ok": True, "event": event.to_dict()}
+
+    @app.post("/api/debug/security/ddos", tags=["debug"])
+    def inject_security_ddos(
+        payload: Dict[str, Any],
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """注入 DDoS 流量异常演练事件（仿真；PT 无接口计数器）。"""
+        if not app.state.settings.security_simulation_enabled:
+            raise HTTPException(
+                status_code=403,
+                detail="安全演练注入已关闭（SECURITY_SIMULATION_ENABLED=false）",
+            )
+        device = str(payload.get("device") or "").strip()
+        interface = str(payload.get("interface") or "").strip() or None
+        if not device:
+            raise HTTPException(status_code=422, detail="缺少 device")
+        try:
+            seconds = float(payload.get("seconds") or 300.0)
+            event = app.state.security_sim.inject_ddos(
+                device, interface, seconds=min(max(seconds, 1.0), 86400.0)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.simulate_ddos",
+            "security:{}".format(device),
+            {"interface": interface, "seconds": event.expires_at - time.time()},
+        )
+        return {"ok": True, "event": event.to_dict()}
+
+    @app.post("/api/debug/security/reset", tags=["debug"])
+    def reset_security_simulation(
+        x_operator: str = Header(default="web-ui", alias="X-Operator"),
+    ) -> Dict[str, Any]:
+        """清除全部安全演练事件（告警在下一轮检测自动 cleared）。"""
+        cleared = app.state.security_sim.clear()
+        app.state.store.add_audit(
+            normalize_operator(x_operator),
+            "security.simulate_reset",
+            "security:simulation",
+            {"cleared": cleared},
+        )
+        return {"ok": True, "cleared": cleared}
+
+    # ------------------------------------------------------------------ #
     # W10 路径追踪（NC flow-analysis；缓存 2 分钟）
     # ------------------------------------------------------------------ #
     @app.post("/api/path-trace", tags=["path-trace"])
@@ -1343,6 +1711,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/notify/test", tags=["notify"])
     async def notify_test(
+        raw_request: Request,
         request: Optional[NotifyTestRequest] = Body(default=None),
     ) -> Dict[str, Any]:
         """立即发送一条测试 Webhook 消息（可选 kind=test|recovery）。"""
@@ -1355,6 +1724,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 )
         result = await app.state.notify.send_test(kind)
         result["status"] = app.state.notify.status()
+        # 往外部群发消息是对外动作：留痕，发送结果如实记
+        app.state.store.add_audit(
+            normalize_operator(raw_request.headers.get("x-operator")), "notify.test", "notification",
+            {"kind": kind, "sent": bool(result.get("sent"))},
+            result="ok" if result.get("sent") else "rejected",
+        )
         return result
 
     # ------------------------------------------------------------------ #

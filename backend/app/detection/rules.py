@@ -13,9 +13,13 @@
     device_unreachable    device.reachabilityStatus == Unreachable      critical
     device_credential     collectionStatus in (Wrong credential, ...)   warning
     link_down             link.link_status == down / 链路从拓扑消失     warning
+    device_isolation      同一设备多条链路（含全部上联）同时中断        critical
+                          （Pipeline 基于 link_down 告警聚合升级）
     device_offline        设备从采集结果消失（端点未失败时）            critical
     health_issue          NC 原生 issue 新增（保留 NC 视角）            critical/warning
     device_online/link_up 一次性信息事件                                info
+    security_*            安全事件（非法接入/位置变化/IP 冲突真实，        见 SecurityDetector
+                          ARP/DDoS 为仿真演练，明确标注 source=simulator）
 
 恢复判定（不依赖 NC issue 清除）：
 - host_down：host pingStatus 恢复 SUCCESS → cleared；
@@ -97,6 +101,14 @@ RULE_CATALOG: List[Dict[str, Any]] = [
         "dedup_key": "link_down:<link_id>",
     },
     {
+        "rule_id": "device_isolation",
+        "source": "Pipeline 拓扑推导（link_down 告警 + 核心最短跳数）",
+        "trigger": "同一设备 >= N 条链路同时中断，且全部链路或全部上联均中断",
+        "severity": "critical",
+        "recovery": "链路恢复至不再满足隔离条件（全部链路/全部上联均不再全断）",
+        "dedup_key": "device_isolation:<device_id>",
+    },
+    {
         "rule_id": "device_offline",
         "source": "NC GET /network-device（设备列表变化）",
         "trigger": "上一轮存在的设备本轮消失（设备端点未报错）",
@@ -119,6 +131,54 @@ RULE_CATALOG: List[Dict[str, Any]] = [
         "severity": "info",
         "recovery": "一次性事件（state=info，无 active 生命周期）",
         "dedup_key": "device_online:<id> / link_up:<id>",
+    },
+    {
+        "rule_id": "metric_high",
+        "source": "行为仿真指标（cpu_pct / mem_pct / if_utilization_pct）",
+        "trigger": "同一设备/端口连续 N 轮高于配置阈值（METRIC_ALERT_RULES）",
+        "severity": "warning",
+        "recovery": "指标回落到阈值以下（下一轮检测即恢复）",
+        "dedup_key": "metric_high:<device_id>:<metric>:<interface or ->",
+    },
+    {
+        "rule_id": "security_rogue_host",
+        "source": "NC GET /host + 安全资产基线（SecurityDetector）",
+        "trigger": "出现不在白名单里的新 MAC（连续 N 轮确认）",
+        "severity": "critical",
+        "recovery": "管理员确认/忽略该资产，或主机离线",
+        "dedup_key": "security_rogue_host:<mac>",
+    },
+    {
+        "rule_id": "security_host_changed",
+        "source": "NC GET /host 与资产基线对比（SecurityDetector）",
+        "trigger": "已知 MAC 的接入设备/端口变化（IP 变化默认忽略，静态 IP 可开 SECURITY_ALERT_ON_IP_CHANGE）",
+        "severity": "warning",
+        "recovery": "恢复原接入位置，或管理员确认新位置",
+        "dedup_key": "security_host_changed:<mac>",
+    },
+    {
+        "rule_id": "security_ip_conflict",
+        "source": "NC GET /host 合并前原始记录（SecurityDetector）",
+        "trigger": "同一 IP 对应多个 MAC（疑似 ARP 欺骗信号）",
+        "severity": "critical",
+        "recovery": "IP/MAC 冲突消失",
+        "dedup_key": "security_ip_conflict:<ip>",
+    },
+    {
+        "rule_id": "security_arp_spoof",
+        "source": "安全演练注入（PT 无 ARP/DAI 日志，非真实抓包）",
+        "trigger": "/api/debug/security/arp-spoof 注入",
+        "severity": "critical",
+        "recovery": "演练事件过期或 /api/debug/security/reset",
+        "dedup_key": "security_arp_spoof:<ip>",
+    },
+    {
+        "rule_id": "security_ddos",
+        "source": "安全演练注入（PT 无接口计数器，非真实流量检测）",
+        "trigger": "/api/debug/security/ddos 注入",
+        "severity": "critical",
+        "recovery": "演练事件过期或 /api/debug/security/reset",
+        "dedup_key": "security_ddos:<device>:<interface or ->",
     },
 ]
 
@@ -492,6 +552,10 @@ class DetectionEngine:
             return
 
         current_links = {link.id: link for link in current.topology.links}
+        # 告警标题用设备名（UUID 对值班员不可读）；拓扑消失的链路用上一轮的名字兜底
+        device_names = {device.id: (device.hostname or device.id) for device in current.devices}
+        for device_id, device in (getattr(previous, "devices", {}) or {}).items():
+            device_names.setdefault(device_id, device.hostname or device_id)
         for link in current.topology.links:
             if not _is_link_down(link.link_status):
                 continue
@@ -504,12 +568,15 @@ class DetectionEngine:
                 self._alert(
                     rule_id="link_down",
                     severity=self.config.link_down_severity,
-                    title="链路故障：{} <-> {}".format(link.source, link.target),
+                    title="链路故障：{} <-> {}".format(
+                        device_names.get(link.source, link.source),
+                        device_names.get(link.target, link.target),
+                    ),
                     detail="linkStatus={}（{}:{} <-> {}:{}）".format(
                         link.link_status,
-                        link.source,
+                        device_names.get(link.source, link.source),
                         link.start_port_name or "?",
-                        link.target,
+                        device_names.get(link.target, link.target),
                         link.end_port_name or "?",
                     ),
                     dedup_key=key,
@@ -530,7 +597,10 @@ class DetectionEngine:
                 ClearedEvent(
                     dedup_key=key,
                     alert_type="link_down",
-                    title="链路恢复：{} <-> {}".format(link.source, link.target),
+                    title="链路恢复：{} <-> {}".format(
+                        device_names.get(link.source, link.source),
+                        device_names.get(link.target, link.target),
+                    ),
                     detail="linkStatus 恢复 {}".format(link.link_status or "up"),
                     observed_at=observed_at,
                     link_id=link_id,
@@ -553,10 +623,13 @@ class DetectionEngine:
                 self._alert(
                     rule_id="link_down",
                     severity=self.config.link_down_severity,
-                    title="链路中断：{} <-> {}".format(old_link.source, old_link.target),
+                    title="链路中断：{} <-> {}".format(
+                        device_names.get(old_link.source, old_link.source),
+                        device_names.get(old_link.target, old_link.target),
+                    ),
                     detail="链路 {} 从拓扑中消失（{}:{} <-> {}:{}）".format(
                         link_id,
-                        old_link.source,
+                        device_names.get(old_link.source, old_link.source),
                         old_link.start_port_name or "?",
                         old_link.target,
                         old_link.end_port_name or "?",
@@ -1059,9 +1132,20 @@ class DetectionEngine:
 # 模块级小工具
 # --------------------------------------------------------------------------- #
 def _is_link_down(status: Optional[str]) -> bool:
-    if not status:
+    """linkStatus 是否代表 down。
+
+    Packet Tracer 的 physical-topology 用 ``1``/``0`` 表示 up/down
+    （2026-12-06 实测：shutdown 接口后 linkStatus 从 "1" 变 "0"）；
+    Cisco DNA Center 等控制器可能返回 up/down 字符串，两种都兼容。
+    """
+    if status is None:
         return False
-    return "down" in str(status).strip().lower()
+    text = str(status).strip().lower()
+    if not text:
+        return False  # 未知状态不能当成 down（避免误报）
+    if text in ("0", "down", "false", "disabled"):
+        return True
+    return "down" in text
 
 
 def _normalize_token(value: Any) -> Optional[str]:

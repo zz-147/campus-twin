@@ -226,6 +226,10 @@ class AgentSettings:
     # 非空时要求所有状态变更请求携带 X-API-Token（部署到局域网/公网时启用）。
     # 与后端共用 API_TOKEN 环境变量，AGENT_API_TOKEN 可单独覆盖。
     api_token: str = ""
+    # Agent 调后端写接口时携带的 X-API-Token（后端开登录门禁 / API_TOKEN 时用）。
+    # 单独用 BACKEND_API_TOKEN 配置可以只开“Agent → 后端”的服务令牌，而不要求
+    # 前端调 Agent（/api/chat）也带令牌——两者用途不同，不要混在一起。
+    backend_api_token: str = ""
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "AgentSettings":
@@ -285,6 +289,13 @@ class AgentSettings:
             log_level=(_env(source, "AGENT_LOG_LEVEL") or "INFO").upper(),
             cors_origins=_cors_origins_env(source) or cls.cors_origins,
             api_token=_env(source, "AGENT_API_TOKEN") or _env(source, "API_TOKEN") or "",
+            # 后端服务令牌：优先 BACKEND_API_TOKEN；兼容旧部署的 API_TOKEN / AGENT_API_TOKEN
+            backend_api_token=(
+                _env(source, "BACKEND_API_TOKEN")
+                or _env(source, "API_TOKEN")
+                or _env(source, "AGENT_API_TOKEN")
+                or ""
+            ),
         )
 
     # ------------------------------------------------------------------ #

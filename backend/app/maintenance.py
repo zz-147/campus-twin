@@ -33,7 +33,9 @@ from .store import Store
 
 REPEAT_MODES = ("none", "daily", "weekly")
 REPEAT_LABELS = {"none": "不重复", "daily": "每天", "weekly": "每周"}
-_PERIODS = {"daily": 86400.0, "weekly": 7 * 86400.0}
+#: 重复周期（秒）：按 repeat_mode 取；运维报表统计窗口时长也用它逐次累加
+REPEAT_PERIODS: Dict[str, float] = {"daily": 86400.0, "weekly": 7 * 86400.0}
+_PERIODS = REPEAT_PERIODS
 # 单次窗口最长 30 天：再长的"维护"应该拆成多条，或者干脆别叫维护
 MAX_DURATION_SECONDS = 30 * 86400.0
 MAX_SCOPE_ITEMS = 200

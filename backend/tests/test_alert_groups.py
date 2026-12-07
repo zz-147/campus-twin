@@ -131,6 +131,96 @@ class TestBuildGroups:
         assert all(group["suppressed_count"] == 0 for group in result["groups"])
 
 
+class TestDeviceIsolationGroups:
+    """设备隔离作为最高优先级根因组：吸收链路与下游衍生告警。"""
+
+    @staticmethod
+    def _snapshot() -> Dict[str, Any]:
+        return {
+            "devices": [
+                {"id": "core1", "hostname": "CORE-1"},
+                {"id": "core2", "hostname": "CORE-2"},
+                {"id": "dist", "hostname": "SW-DIST-A"},
+                {"id": "acc", "hostname": "SW-JX-2960"},
+            ],
+            "topology": {
+                "nodes": [],
+                "links": [
+                    {"id": "l-core-dist", "source": "core1", "target": "dist"},
+                    {"id": "l-core2-dist", "source": "core2", "target": "dist"},
+                    {"id": "l-dist-acc", "source": "dist", "target": "acc"},
+                ],
+            },
+        }
+
+    def test_isolation_group_absorbs_links_and_downstream(self):
+        alerts = [
+            alert(1, "device_isolation", device_id="dist"),
+            alert(2, "link_down", link_id="l-core-dist"),
+            alert(3, "link_down", link_id="l-core2-dist"),
+            alert(4, "link_down", link_id="l-dist-acc"),
+            alert(5, "device_unreachable", device_id="acc"),
+            alert(6, "host_down", device_id="acc"),
+        ]
+        result = build_alert_groups(alerts, self._snapshot(), state="active")
+
+        assert result["count"] == 1
+        group = result["groups"][0]
+        assert group["root_cause"] == "device_isolation"
+        assert group["root_device_id"] == "dist"
+        assert group["root_device_name"] == "SW-DIST-A"
+        assert group["member_count"] == 1
+        assert group["suppressed_count"] == 5
+        assert group["title"].startswith("SW-DIST-A 设备隔离")
+        assert "5 项下游告警被抑制" in group["title"]
+
+    def test_health_issue_host_name_maps_to_access_device(self):
+        """NC 健康问题的 device_id 是主机名时，借 /host 接入关系归到接入设备。"""
+        snapshot = self._snapshot()
+        snapshot["hosts"] = [
+            {
+                "id": "h1",
+                "hostname": "PC-JX1",
+                "connected_device_id": None,
+                "connected_device_name": "SW-JX-2960",
+            }
+        ]
+        alerts = [
+            alert(1, "device_isolation", device_id="dist"),
+            alert(2, "health_issue", device_id="PC-JX1"),
+            alert(3, "device_unreachable", device_id="acc"),
+        ]
+        result = build_alert_groups(alerts, snapshot, state="active")
+
+        assert result["count"] == 1
+        group = result["groups"][0]
+        assert group["root_cause"] == "device_isolation"
+        assert group["suppressed_count"] == 2
+
+    def test_health_issue_switch_name_maps_to_device(self):
+        """health_issue 的 device_id 是交换机名时，直接映射到设备 UUID 再归组。"""
+        alerts = [
+            alert(1, "device_isolation", device_id="dist"),
+            alert(2, "health_issue", device_id="SW-JX-2960"),
+        ]
+        result = build_alert_groups(alerts, self._snapshot(), state="active")
+
+        assert result["count"] == 1
+        assert result["groups"][0]["suppressed_count"] == 1
+
+    def test_isolation_outranks_unreachable_in_same_device_group(self):
+        alerts = [
+            alert(1, "device_isolation", device_id="dist"),
+            alert(2, "device_unreachable", device_id="dist"),
+        ]
+        result = build_alert_groups(alerts, self._snapshot(), state="active")
+
+        assert result["count"] == 1
+        group = result["groups"][0]
+        assert group["root_cause"] == "device_isolation"
+        assert group["member_count"] == 2
+
+
 class TestAlertGroupsApi:
     def test_api_groups_and_ack(self, tmp_path):
         app = create_app(make_settings(tmp_path))

@@ -13,7 +13,7 @@
 
       <!-- DOM 覆盖层：状态栏 / 面板 / 提示。这一层默认不拦截鼠标事件，只有可交互元素才拦截 -->
       <div id="ui-layer">
-        <!-- 左侧导航：视图切换（数据大屏 / 拓扑管理 / 设备管理 / 告警中心 / 故障单 / 变更管理 / 巡检报告 / AI 运维） -->
+        <!-- 左侧导航：视图切换（数据大屏 / 拓扑管理 / 设备管理 / 告警中心 / 故障单 / 变更管理 / 巡检报告 / 审计日志 / AI 运维） -->
         <nav class="side-nav" id="side-nav" aria-label="主导航">
           <div class="nav-group">监控</div>
           <button type="button" class="nav-btn active" data-view="dashboard" id="nav-dashboard">
@@ -33,6 +33,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 5.5 1.8 6.6 1.8 6.6H4.2S6 14.5 6 9"/><path d="M10.2 20a2.2 2.2 0 0 0 3.6 0"/></svg>
             <span>告警中心</span>
           </button>
+          <button type="button" class="nav-btn" data-view="security" id="nav-security">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.5-2.9 7.6-7 9.5-4.1-1.9-7-5-7-9.5V6z"/><path d="M9.2 12.2l2 2 3.8-3.9"/></svg>
+            <span>安全事件</span>
+          </button>
           <button type="button" class="nav-btn" data-view="incidents" id="nav-incidents">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10a1.5 1.5 0 0 1 1.5 1.5V19a1 1 0 0 1-1.6.8L12 16.6 7.1 19.8a1 1 0 0 1-1.6-.8V5.5A1.5 1.5 0 0 1 7 4z"/><path d="M9.2 9.2l2 2 3.6-3.6"/></svg>
             <span>故障单</span>
@@ -45,9 +49,22 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4.5" width="14" height="16" rx="2"/><path d="M9 4.5V3h6v1.5"/><path d="M9 13.5l2.2 2.2L15.5 11"/></svg>
             <span>巡检报告</span>
           </button>
+          <button type="button" class="nav-btn" data-view="reports" id="nav-reports">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5h15"/><path d="M7 16v-4.5M12 16V6.5M17 16v-7"/></svg>
+            <span>运维报表</span>
+          </button>
+          <button type="button" class="nav-btn" data-view="audit" id="nav-audit">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 11.5h6M9 15h6M9 18.5h3.5"/></svg>
+            <span>审计日志</span>
+          </button>
           <button type="button" class="nav-btn" data-view="ai" id="nav-ai">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 4.9L18.6 9.6l-4.9 1.7L12 16.2l-1.7-4.9L5.4 9.6l4.9-1.7z"/><path d="M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></svg>
             <span>AI 运维</span>
+          </button>
+          <div class="nav-group">系统</div>
+          <button type="button" class="nav-btn hidden" data-view="users" id="nav-users">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><path d="M16.5 7.5h4M18.5 5.5v4"/></svg>
+            <span>账号管理</span>
           </button>
         </nav>
         <div class="vignette" aria-hidden="true"></div>
@@ -56,10 +73,10 @@
             <span class="brand-mark" aria-hidden="true"></span>
             <div class="brand-text">
               <h1>校园网络数字孪生</h1>
-              <p>CAMPUS TWIN · 3D OPERATIONS DASHBOARD</p>
             </div>
           </div>
 
+          <!-- 主指标：网络现在怎么样。次要指标在右侧「系统状态」浮层 -->
           <div class="stats">
             <div class="stat">
               <span class="stat-label">网络健康度</span>
@@ -72,10 +89,6 @@
               <span class="stat-sub" id="stat-devices-sub">—</span>
             </div>
             <div class="stat">
-              <span class="stat-label">主机 / 终端</span>
-              <span class="stat-value" id="stat-hosts">—</span>
-            </div>
-            <div class="stat">
               <span class="stat-label">活跃告警</span>
               <span class="stat-value" id="stat-alerts">—</span>
               <span class="stat-sub" id="stat-alerts-sub">—</span>
@@ -84,32 +97,18 @@
               <span class="stat-label">采集状态</span>
               <span class="stat-value small" id="stat-collect">—</span>
             </div>
-            <div class="stat stat-secondary">
-              <span class="stat-label">数据新鲜度</span>
-              <span class="stat-value small" id="stat-freshness">—</span>
-              <span class="stat-sub" id="stat-freshness-sub">—</span>
-            </div>
-            <div class="stat stat-secondary">
-              <span class="stat-label">后端连接</span>
-              <span class="stat-value small" id="stat-conn">未连接</span>
-              <span class="stat-sub" id="stat-api">—</span>
-            </div>
-            <div class="stat stat-secondary">
-              <span class="stat-label">数据来源</span>
-              <span class="stat-value small" id="stat-source">—</span>
-            </div>
-            <div class="stat stat-notify" id="stat-notify">
-              <span class="stat-label">告警通知</span>
-              <span class="stat-value small" id="stat-notify-value">—</span>
-              <span class="stat-sub" id="stat-notify-sub">未配置</span>
-              <button type="button" class="stat-action hidden" id="btn-notify-test" title="发送测试通知">测试</button>
-              <button type="button" class="stat-gear" id="btn-notify-config" title="通知设置（飞书 / 钉钉 / 企业微信 Webhook）" aria-label="通知设置"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
-            </div>
           </div>
 
           <div class="controls">
+            <div class="user-chip" id="user-chip" role="button" tabindex="0" title="登录 / 账号">
+              <span class="user-chip-dot" aria-hidden="true"></span>
+              <span class="user-chip-text">
+                <strong>未登录</strong>
+                <small>只读</small>
+              </span>
+            </div>
             <label class="switch" title="场景自动旋转">
-              <input type="checkbox" id="toggle-rotate" checked />
+              <input type="checkbox" id="toggle-rotate" />
               <span>自动旋转</span>
             </label>
             <label class="switch" title="后端离线时使用内置演示数据（默认关闭）">
@@ -118,6 +117,47 @@
             </label>
             <button type="button" class="btn" id="btn-refresh">刷新</button>
             <button type="button" class="btn ghost" id="btn-reset">复位视角</button>
+
+            <!-- 次要指标：平台自己运行得怎么样 -->
+            <div class="sys-popover-wrap">
+              <button type="button" class="btn ghost" id="btn-sys" aria-haspopup="dialog" aria-expanded="false" aria-controls="sys-popover">系统状态</button>
+              <div class="sys-popover" id="sys-popover" role="dialog" aria-label="系统状态" hidden>
+                <p class="sys-popover-head">平台运行状态</p>
+                <div class="sys-row">
+                  <span class="sys-row-label">主机 / 终端</span>
+                  <span class="sys-row-value" id="stat-hosts">—</span>
+                </div>
+                <div class="sys-row">
+                  <span class="sys-row-label">数据新鲜度</span>
+                  <span class="sys-row-value">
+                    <span id="stat-freshness">—</span>
+                    <span class="sys-row-sub" id="stat-freshness-sub">—</span>
+                  </span>
+                </div>
+                <div class="sys-row">
+                  <span class="sys-row-label">后端连接</span>
+                  <span class="sys-row-value">
+                    <span id="stat-conn">未连接</span>
+                    <span class="sys-row-sub" id="stat-api">—</span>
+                  </span>
+                </div>
+                <div class="sys-row">
+                  <span class="sys-row-label">数据来源</span>
+                  <span class="sys-row-value" id="stat-source">—</span>
+                </div>
+                <div class="stat-notify" id="stat-notify">
+                  <span class="sys-row-label">告警通知</span>
+                  <span class="sys-row-value">
+                    <span id="stat-notify-value">—</span>
+                    <span class="sys-row-sub" id="stat-notify-sub">未配置</span>
+                  </span>
+                </div>
+                <div class="sys-popover-foot">
+                  <button type="button" class="stat-action hidden" id="btn-notify-test" title="发送测试通知">测试</button>
+              <button type="button" class="stat-gear" id="btn-notify-config" title="通知设置（飞书 / 钉钉 / 企业微信 Webhook）" aria-label="通知设置"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+                </div>
+              </div>
+            </div>
           </div>
         </header>
 
@@ -151,6 +191,8 @@
               <button type="button" class="alert-clear-btn" id="btn-inspection" title="立即巡检：生成报告并推送通知">巡检</button>
               <button type="button" class="alert-clear-btn" id="btn-clear-cleared" title="清空全部已恢复告警" disabled>清空已恢复（0）</button>
               <span class="badge" id="alert-count">0</span>
+              <button type="button" class="panel-collapse-btn" id="btn-alerts-collapse" aria-expanded="true" aria-controls="alerts-panel" title="折叠 / 展开告警面板"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+              <button type="button" class="panel-hide-btn" id="btn-alerts-hide" title="隐藏告警面板（从左侧边缘标签恢复）" aria-label="隐藏告警面板"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
             </div>
           </div>
           <!-- W10：全部 / 按根因分组 视图切换 -->
@@ -169,7 +211,10 @@
 
         <!-- 右侧信息坞：设备详情 / AI 运维助手 / 路径追踪 / 可观测性 / 图例 五个页签 -->
         <aside class="panel right-dock" id="right-dock">
-          <div class="dock-grip" id="dock-grip" title="拖动移动面板 · 双击复位" aria-hidden="true">⋯</div>
+          <div class="dock-head">
+            <div class="dock-grip" id="dock-grip" title="拖动移动面板 · 双击复位" aria-hidden="true">⋯</div>
+            <button type="button" class="panel-hide-btn" id="btn-dock-hide" title="隐藏信息坞（从右侧边缘标签恢复）" aria-label="隐藏信息坞"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </div>
           <div class="dock-tabs" role="tablist" aria-label="右侧信息面板">
             <button type="button" class="dock-tab active" data-tab="detail" id="tab-detail" role="tab" aria-selected="true">设备详情</button>
             <button type="button" class="dock-tab" data-tab="ai" id="tab-ai" role="tab" aria-selected="false">
@@ -302,6 +347,16 @@
             </div>
           </section>
         </aside>
+
+        <!-- 面板隐藏后的恢复入口：贴在场景左右边缘，不占顶栏空间 -->
+        <button type="button" class="panel-restore panel-restore-left hidden" id="btn-alerts-restore" title="显示告警面板" aria-label="显示告警面板">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          <span>告警</span>
+        </button>
+        <button type="button" class="panel-restore panel-restore-right hidden" id="btn-dock-restore" title="显示信息坞" aria-label="显示信息坞">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+          <span>信息坞</span>
+        </button>
 
         <!-- 左侧导航切换出的整页视图（AI 运维视图复用右侧信息坞展开为整页） -->
         <section class="page-view" id="view-topology" data-page="topology">
@@ -450,6 +505,59 @@
           </div>
         </section>
 
+        <!-- 安全事件：非法接入 / 位置变化 / IP 冲突（真实）+ ARP/DDoS 演练（仿真） -->
+        <section class="page-view" id="view-security" data-page="security">
+          <div class="page-head">
+            <h2>安全事件</h2>
+            <span class="page-sub" id="security-sub">—</span>
+            <button type="button" class="alert-clear-btn" id="btn-security-refresh">刷新</button>
+          </div>
+          <div class="page-body">
+            <div class="security-cards">
+              <div class="security-card"><span>已知资产</span><strong id="sec-known">—</strong></div>
+              <div class="security-card"><span>待确认</span><strong id="sec-pending">—</strong></div>
+              <div class="security-card"><span>活跃安全事件</span><strong id="sec-active">—</strong></div>
+              <div class="security-card"><span>演练事件</span><strong id="sec-sim">—</strong></div>
+            </div>
+
+            <h3 class="security-h3">活跃安全事件</h3>
+            <table class="data-table">
+              <thead>
+                <tr><th>类型</th><th>标题</th><th>级别</th><th>来源</th><th>时间</th></tr>
+              </thead>
+              <tbody id="security-alerts-body">
+                <tr><td colspan="5" class="table-empty">暂无安全事件</td></tr>
+              </tbody>
+            </table>
+
+            <h3 class="security-h3">资产基线</h3>
+            <table class="data-table">
+              <thead>
+                <tr><th>主机</th><th>MAC</th><th>IP</th><th>接入</th><th>状态</th><th>操作</th></tr>
+              </thead>
+              <tbody id="security-assets-body">
+                <tr><td colspan="6" class="table-empty">正在加载资产…</td></tr>
+              </tbody>
+            </table>
+
+            <h3 class="security-h3">安全演练（仿真，非真实抓包）</h3>
+            <div class="security-sim">
+              <label>目标 IP <input id="sec-arp-ip" value="10.0.20.10"></label>
+              <label>伪造 MAC <input id="sec-arp-mac" value="00DE.ADBE.EF01"></label>
+              <button type="button" class="alert-clear-btn" id="btn-sec-arp">注入 ARP 欺骗</button>
+            </div>
+            <div class="security-sim">
+              <label>设备 <input id="sec-ddos-device" value="SW-CORE-A-3650"></label>
+              <label>接口 <input id="sec-ddos-if" value="GigabitEthernet1/0/1"></label>
+              <button type="button" class="alert-clear-btn" id="btn-sec-ddos">注入 DDoS</button>
+              <button type="button" class="alert-clear-btn" id="btn-sec-sim-reset">清除演练</button>
+            </div>
+            <p class="security-note" id="security-note">
+              非法接入 / 位置变化 / IP 冲突来自 NC /host 真实数据；ARP 欺骗 / DDoS 为仿真演练，事件会明确标注。
+            </p>
+          </div>
+        </section>
+
         <!-- 真实运维：故障单（自动建单 / 认领 / 解决 / SLA）+ 维护窗口 -->
         <section class="page-view" id="view-incidents" data-page="incidents">
           <div class="page-head">
@@ -480,6 +588,39 @@
           </div>
           <div class="page-body" id="inspection-body">
             <div class="table-empty">还没有巡检报告，点击右上角「立即巡检」生成</div>
+          </div>
+        </section>
+
+        <!-- 操作审计：所有写操作留痕（含被门禁拒绝的跨站 / 无令牌写请求），可筛选、导出 -->
+        <section class="page-view" id="view-audit" data-page="audit">
+          <div class="page-head">
+            <h2>审计日志</h2>
+            <span class="page-sub" id="audit-sub">—</span>
+          </div>
+          <div class="page-body" id="audit-body">
+            <div class="table-empty">正在加载审计日志…</div>
+          </div>
+        </section>
+
+        <!-- 账号管理（仅管理员）：账号 / 角色 / 停用 / 重置口令；所有操作写审计 -->
+        <section class="page-view" id="view-users" data-page="users">
+          <div class="page-head">
+            <h2>账号管理</h2>
+            <span class="page-sub" id="users-sub">—</span>
+          </div>
+          <div class="page-body" id="users-body">
+            <div class="table-empty">正在加载账号…</div>
+          </div>
+        </section>
+
+        <!-- 运维报表：可用率（分母 = 平台实际采到数据的时间）、故障单、变更、告警、维护窗口、被拒请求，可导出 -->
+        <section class="page-view" id="view-reports" data-page="reports">
+          <div class="page-head">
+            <h2>运维报表</h2>
+            <span class="page-sub" id="report-sub">—</span>
+          </div>
+          <div class="page-body" id="report-body">
+            <div class="table-empty">正在加载运维报表…</div>
           </div>
         </section>
 

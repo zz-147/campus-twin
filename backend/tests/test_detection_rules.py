@@ -168,6 +168,40 @@ class TestDeviceUnreachableRule:
 
 
 class TestLinkDownRule:
+    def test_pt_numeric_link_status_zero_counts_as_down(self):
+        """PT NC 的 physical-topology 用 "1"/"0" 表示 up/down（2026-12-06 实测）。
+
+        旧实现只认含 "down" 的字符串，导致 shutdown 接口后链路告警从未产生。
+        """
+        previous = make_result(
+            devices=[make_device("d1"), make_device("d2")],
+            links=[make_link("l1", status="1")],
+        )
+        current = make_result(
+            devices=[make_device("d1"), make_device("d2")],
+            links=[make_link("l1", status="0")],
+        )
+        outcome = evaluate(current, previous_result=previous)
+        assert len(outcome.alerts) == 1
+        assert outcome.alerts[0].alert_type == "link_down"
+        assert outcome.alerts[0].link_id == "l1"
+
+    def test_link_alert_title_uses_device_names(self):
+        """告警标题用设备名而不是 UUID（值班员可读性）。"""
+        previous = make_result(
+            devices=[make_device("d1", hostname="SW-A"), make_device("d2", hostname="SW-B")],
+            links=[make_link("l1", status="1")],
+        )
+        current = make_result(
+            devices=[make_device("d1", hostname="SW-A"), make_device("d2", hostname="SW-B")],
+            links=[make_link("l1", status="0")],
+        )
+        outcome = evaluate(current, previous_result=previous)
+        assert len(outcome.alerts) == 1
+        title = outcome.alerts[0].title
+        assert "SW-A" in title and "SW-B" in title
+        assert "d1" not in title and "d2" not in title
+
     def test_link_status_change_creates_warning_alert(self):
         previous = make_result(
             devices=[make_device("d1"), make_device("d2")],

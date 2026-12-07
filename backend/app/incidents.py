@@ -20,10 +20,19 @@
   由 :meth:`IncidentService.reconcile` 自动建单；静默的告警、维护窗口内的告警不建单；
 - **自动恢复**：关联告警恢复后，未关闭的单自动置为 resolved（故障没了就是没了，
   但"关闭"要人来点，方便补处理结论）；
-- **SLA**：从告警首次发生（``opened_at``）起算 ``INCIDENT_SLA_MINUTES``（默认 60），
+- **SLA**：从建单时刻（``clock_at``）起算 ``INCIDENT_SLA_MINUTES``（默认 60），
   超时未解决记一次违约事件并推送；
 - **超时升级**：未认领的单每到 ``ESCALATION_MINUTES`` 的一级（默认 30/60/120 分钟）
-  推送一次升级通知；认领后不再升级。
+  推送一次升级通知；认领后不再升级；
+- **不计时时段**：平台采不到数据期间（服务停机、PT 关着、NC 长时间不可用）没有人
+  看得见故障，这段时间不计入 SLA / 升级（:meth:`IncidentService.on_collection_ok`
+  把计时起点整体后移，时间线上记一条"计时顺延"）。
+
+为什么从建单时刻起算，而不是从告警首次发生起算：平台停机期间积压的告警、熬过维护
+窗口才建单的告警，首次发生时间可能早在几小时甚至几天之前；按那个时间算，单子一建
+出来就已经"超时 3 天"，升级和违约卡片照发，却没有任何人有机会在超时前处理它。
+正常运行时建单与告警确认在同一轮，两种算法只差几秒。告警本身持续了多久会写进
+建单事件的时间线，不丢信息。
 
 通知只发"升级"和"SLA 违约"两类事件：告警本身的卡片已经由通知服务发过，
 这里再发一遍就是刷屏。
@@ -52,8 +61,12 @@ EVENT_LABELS = {
     "closed": "关闭",
     "escalated": "超时升级",
     "sla_breached": "SLA 违约",
+    "clock_paused": "计时顺延",
+    "postmortem_saved": "保存复盘",
 }
 OPEN_STATES = ("open", "acknowledged")
+# 两轮成功采集之间超出这个间隔才算"平台没在采"（实际阈值还与采集周期挂钩，见 gap_tolerance_seconds）
+GAP_TOLERANCE_SECONDS = 60.0
 
 
 class IncidentError(Exception):
@@ -104,6 +117,53 @@ class IncidentService:
         self.auto_resolved_count = 0
         self.escalated_count = 0
         self.sla_breached_count = 0
+        self.clock_paused_count = 0
+
+    @property
+    def gap_tolerance_seconds(self) -> float:
+        """两轮成功采集之间允许的最大间隔；超过它才算平台没在采。
+
+        固定下限兜住"采集周期很短、偶发超时"的抖动；采集周期本身很长时（例如每小时
+        一轮）正常间隔就大于下限，必须按周期放宽，否则每一轮都会被当成采集中断。
+        """
+        return max(GAP_TOLERANCE_SECONDS, 2.0 * float(self.settings.poll_interval))
+
+    def on_collection_ok(self, previous_at: Optional[float], now: Optional[float] = None) -> int:
+        """一轮采集成功后调用；返回计时被顺延的故障单数。
+
+        距上一轮成功采集超过 :attr:`gap_tolerance_seconds`，说明中间平台没有在采
+        （服务停机、PT 关着、NC 长时间不可用）。这段时间没有人看得见故障，不该
+        计入未结故障单的 SLA / 升级计时：把它们的 ``clock_at`` 整体后移。
+        后移量不超过该故障单自己经历的中断时长（中断期间才建的单只顺延建单之后的部分）。
+        """
+        now = self._clock() if now is None else float(now)
+        if previous_at is None:
+            return 0
+        gap = (now - float(previous_at)) - self.gap_tolerance_seconds
+        if gap <= 0:
+            return 0
+        shifted = 0
+        for incident in self.store.load_incidents(status=",".join(OPEN_STATES)):
+            clock_at = self._clock_at_of(incident, now)
+            pause = min(gap, now - clock_at)
+            if pause <= 0:
+                continue
+            updated = self.store.update_incident(
+                incident["id"],
+                clock_at=clock_at + pause,
+                timeline=self._event(
+                    incident, "clock_paused", "system",
+                    "平台约 {} 分钟未采集到数据，SLA / 升级计时顺延".format(int(pause // 60)),
+                ),
+            )
+            if updated is not None:
+                shifted += 1
+                self.clock_paused_count += 1
+        if shifted:
+            logger.info(
+                "采集中断约 %d 分钟：%d 张未结故障单的 SLA / 升级计时顺延", int(gap // 60), shifted
+            )
+        return shifted
 
     # ------------------------------------------------------------------ #
     # 每轮对账（pipeline 在告警落库后调用）
@@ -148,13 +208,26 @@ class IncidentService:
             return False
         if alert.get("status") == "silenced" or alert.get("deleted_at"):
             return False
+        # 被上游根因（含设备隔离聚合）抑制的衍生告警不单独建单，只让根因建一张
+        if _text(alert.get("suppressed_by")):
+            return False
         severity = str(alert.get("severity") or "").lower()
         allowed = tuple(s.lower() for s in self.settings.incident_severities)
         return severity in allowed
 
     def _open_from_alert(self, alert: Dict[str, Any], key: str) -> int:
         now = self._clock()
-        opened_at = float(alert.get("observed_at") or alert.get("created_at") or now)
+        detail = _text(alert.get("detail"))[:300]
+        first_seen = float(alert.get("observed_at") or alert.get("created_at") or now)
+        lag_minutes = (now - first_seen) / 60.0
+        if lag_minutes >= 1.0:
+            # 告警早就存在（平台停机期间积压，或熬过了维护窗口）：持续了多久如实记下，
+            # 但 SLA / 升级从建单时刻起算
+            detail = "{}（告警自 {} 起已持续约 {} 分钟）".format(
+                detail or "关联告警",
+                time.strftime("%m-%d %H:%M", time.localtime(first_seen)),
+                int(lag_minutes),
+            )
         incident_id = self.store.create_incident({
             "dedup_key": key,
             "title": _text(alert.get("title")) or "未命名故障",
@@ -162,11 +235,11 @@ class IncidentService:
             "status": "open",
             "alert_type": alert.get("alert_type"),
             "device_id": alert.get("device_id"),
-            "opened_at": opened_at,
+            "opened_at": now,
+            "clock_at": now,
             "sla_minutes": self.settings.incident_sla_minutes,
             "timeline": [{
-                "at": now, "event": "opened", "operator": "system",
-                "detail": _text(alert.get("detail"))[:300],
+                "at": now, "event": "opened", "operator": "system", "detail": detail,
             }],
         })
         self.created_count += 1
@@ -200,17 +273,17 @@ class IncidentService:
         escalated = breached = 0
         thresholds = tuple(self.settings.escalation_minutes)
         for incident in self.store.load_incidents(status=",".join(OPEN_STATES)):
-            opened_at = float(incident.get("opened_at") or now)
-            elapsed = (now - opened_at) / 60.0
+            clock_at = self._clock_at_of(incident, now)
+            elapsed = (now - clock_at) / 60.0
             incident = dict(incident)
-            # SLA：从告警首次发生起算，超时未解决只记一次
+            # SLA：从建单时刻起算，超时未解决只记一次
             sla_minutes = int(incident.get("sla_minutes") or self.settings.incident_sla_minutes)
             if (
                 sla_minutes > 0
                 and incident.get("sla_breached_at") is None
-                and now >= opened_at + sla_minutes * 60
+                and now >= clock_at + sla_minutes * 60
             ):
-                breach_at = opened_at + sla_minutes * 60
+                breach_at = clock_at + sla_minutes * 60
                 incident = self.store.update_incident(
                     incident["id"],
                     sla_breached_at=breach_at,
@@ -368,6 +441,14 @@ class IncidentService:
         self.store.add_audit(operator, "incident.note", "incident:{}".format(incident_id), {"note": note[:200]})
         return self.get(incident_id)
 
+    def record_event(self, incident_id: int, *, event: str, operator: str, detail: str) -> Dict[str, Any]:
+        """往时间线追加一条事件（复盘保存这类"发生在故障单之外"的动作用它留痕）。"""
+        incident = self._get(incident_id)
+        self.store.update_incident(
+            incident_id, timeline=self._event(incident, event, operator, _text(detail)[:300])
+        )
+        return self.get(incident_id)
+
     # ------------------------------------------------------------------ #
     # 查询 / 统计
     # ------------------------------------------------------------------ #
@@ -383,9 +464,9 @@ class IncidentService:
     def list(self, status: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
         return [self._decorate(row) for row in self.store.load_incidents(status=status, limit=limit)]
 
-    def metrics(self, hours: float = 24.0) -> Dict[str, Any]:
-        """MTTA / MTTR / SLA 达成率等（统计窗口内建的单）。"""
-        now = self._clock()
+    def metrics(self, hours: float = 24.0, *, now: Optional[float] = None) -> Dict[str, Any]:
+        """MTTA / MTTR / SLA 达成率等（统计窗口内建的单）。``now`` 不传取当前时间。"""
+        now = self._clock() if now is None else float(now)
         since = now - max(float(hours), 0.0) * 3600.0
         rows = [
             row for row in self.store.load_incidents(status=None, limit=1000)
@@ -405,7 +486,8 @@ class IncidentService:
         within = 0
         for row in resolved_rows:
             sla = int(row.get("sla_minutes") or 0)
-            if sla <= 0 or float(row["resolved_at"]) <= float(row["opened_at"]) + sla * 60:
+            deadline = self._clock_at_of(row, now) + sla * 60
+            if sla <= 0 or float(row["resolved_at"]) <= deadline:
                 within += 1
         by_severity: Dict[str, int] = {}
         for row in rows:
@@ -431,6 +513,11 @@ class IncidentService:
     # ------------------------------------------------------------------ #
     # 内部
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _clock_at_of(incident: Dict[str, Any], now: float) -> float:
+        """SLA / 升级的计时起点；没有该字段的历史行退回建单时刻。"""
+        return float(incident.get("clock_at") or incident.get("opened_at") or now)
+
     def _event(
         self, incident: Dict[str, Any], event: str, operator: str, detail: str, *, at: Optional[float] = None
     ) -> List[Dict[str, Any]]:
@@ -447,13 +534,16 @@ class IncidentService:
         now = self._clock()
         row = dict(incident)
         opened_at = float(row.get("opened_at") or now)
+        clock_at = self._clock_at_of(row, now)
         sla_minutes = int(row.get("sla_minutes") or self.settings.incident_sla_minutes)
-        deadline = opened_at + sla_minutes * 60 if sla_minutes > 0 else None
+        deadline = clock_at + sla_minutes * 60 if sla_minutes > 0 else None
         row["status_label"] = STATUS_LABELS.get(row.get("status"), row.get("status"))
         row["severity_label"] = SEVERITY_LABELS.get(row.get("severity"), row.get("severity"))
         row["age_minutes"] = round(
             ((row.get("resolved_at") or now) - opened_at) / 60.0, 1
         ) if opened_at else None
+        # 因采集中断而顺延掉的时长（分钟），0 表示没有顺延过
+        row["clock_paused_minutes"] = round(max(clock_at - opened_at, 0.0) / 60.0, 1)
         row["sla_deadline"] = deadline
         if deadline is not None and row.get("status") in OPEN_STATES:
             row["sla_remaining_minutes"] = round((deadline - now) / 60.0, 1)

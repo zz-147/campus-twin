@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -144,6 +144,31 @@ class IncidentNoteRequest(BaseModel):
     note: str = Field(default="", max_length=1000)
 
 
+class PostmortemItemRequest(BaseModel):
+    """复盘改进项的一条。"""
+
+    text: str = Field(min_length=1, max_length=200)
+    done: bool = False
+
+
+class PostmortemAiRequest(BaseModel):
+    """这份结论是否基于 AI 草稿：只记来源，便于事后区分人工撰写与模型生成。"""
+
+    engine: Literal["llm", "template"] = "llm"
+    generated_at: Optional[float] = None
+
+
+class PostmortemSaveRequest(BaseModel):
+    """POST /api/incidents/{id}/postmortem 请求体：只传要改的字段，没传的沿用已保存的值。"""
+
+    category: Optional[str] = Field(default=None, max_length=32)
+    root_cause: Optional[str] = Field(default=None, max_length=2100)
+    what_went_well: Optional[str] = Field(default=None, max_length=2100)
+    what_went_wrong: Optional[str] = Field(default=None, max_length=2100)
+    action_items: Optional[List[PostmortemItemRequest]] = None
+    ai: Optional[PostmortemAiRequest] = None
+
+
 class MaintenanceWindowRequest(BaseModel):
     """POST/PUT /api/maintenance-windows 请求体。
 
@@ -158,3 +183,40 @@ class MaintenanceWindowRequest(BaseModel):
     repeat_mode: Literal["none", "daily", "weekly"] = "none"
     enabled: bool = True
     note: str = Field(default="", max_length=500)
+
+
+class LoginRequest(BaseModel):
+    """POST /api/auth/login 请求体。"""
+
+    username: str = Field(min_length=1, max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ChangePasswordRequest(BaseModel):
+    """POST /api/auth/change-password 请求体（自己改自己的）。"""
+
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=1, max_length=128)
+
+
+class UserCreateRequest(BaseModel):
+    """POST /api/users 请求体（管理员）。"""
+
+    username: str = Field(min_length=2, max_length=32)
+    password: str = Field(min_length=1, max_length=128)
+    role: Literal["admin", "operator", "viewer"]
+    display_name: str = Field(default="", max_length=40)
+
+
+class UserUpdateRequest(BaseModel):
+    """PUT /api/users/{username} 请求体（管理员）：只传要改的字段。"""
+
+    role: Optional[Literal["admin", "operator", "viewer"]] = None
+    display_name: Optional[str] = Field(default=None, max_length=40)
+    disabled: Optional[bool] = None
+
+
+class UserPasswordResetRequest(BaseModel):
+    """POST /api/users/{username}/password 请求体（管理员重置口令）。"""
+
+    new_password: str = Field(min_length=1, max_length=128)

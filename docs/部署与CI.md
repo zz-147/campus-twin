@@ -133,6 +133,21 @@ compose 通过 `${VAR:-默认值}` 注入，密钥不落文件；可在根目录
 | `LLM_PROVIDER` | `mock` | 默认离线；切 `deepseek` 等时配合下面变量 |
 | `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL` | 空 | **真实密钥只从环境变量/.env 注入** |
 | `AGENT_DATA_SOURCE` / `AGENT_ENGINE` | `http` / `langgraph` | Agent 数据源与编排引擎 |
+| `AUTH_REQUIRED` | `true` | 写操作是否要求身份（登录会话 / 服务令牌）；设 `false` 回到匿名写（仅本机开发） |
+| `ADMIN_INITIAL_USERNAME` / `ADMIN_INITIAL_PASSWORD` | `admin` / `admin123` | 首次建库自动建的管理员；**上线前务必在 `.env` 覆盖初始口令**，登录后立即改密 |
+| `SESSION_TTL_HOURS` | `12` | 登录会话有效期（小时） |
+| `METRIC_ALERT_RULES` | `if_utilization_pct:85:warning,cpu_pct:70:warning,mem_pct:60:warning` | 指标阈值告警规则（`metric:阈值:级别`，逗号分隔；空 = 关闭）。指标来自行为仿真 |
+| `METRIC_ALERT_CONFIRM_ROUNDS` | `3` | 连续 N 轮超阈值才告警（与状态规则的防抖独立） |
+| `FLAP_SUPPRESS_WINDOW_SECONDS` / `FLAP_SUPPRESS_COUNT` | `1800` / `3` | 抖动抑制：同一告警在窗口内恢复达到 N 次后，复发只入库不再通知；`COUNT=0` 关闭 |
+| `DEVICE_ISOLATION_MIN_LINKS` | `2` | 设备隔离聚合：同一设备 ≥N 条链路同时中断且全部链路/全部上联都断时，升级为一条 critical 根因；`1` = 关闭 |
+| `SECURITY_ENABLED` | `true` | 安全事件模块总开关（非法接入 / 位置变化 / IP 冲突 + 演练） |
+| `SECURITY_ASSET_AUTOSEED` | `true` | 首次运行把当前 `/host` 当作资产基线；关掉后所有主机首次出现都会进“待确认” |
+| `SECURITY_CONFIRM_ROUNDS` | `3` | 真实安全事件连续 N 轮成立才告警（仿真演练立即触发） |
+| `SECURITY_ALERT_ON_IP_CHANGE` | `false` | DHCP 环境保持 false（只比接入设备/端口）；静态 IP 网络置 true 才把 IP 变化当安全事件 |
+| `SECURITY_SIMULATION_ENABLED` | `true` | 是否允许 `/api/debug/security/*` 注入 ARP/DDoS 演练事件 |
+| `API_TOKEN` | 空 | 服务调用令牌（MCP / CLI 等对后端的写请求）；开登录门禁又要 AI 执行写动作时必配 |
+| `BACKEND_API_TOKEN` | 空 | 仅无登录态服务调用（MCP / CLI / 定时任务）需要：Agent 调后端时携带，与 backend 的 `API_TOKEN` 同值；浏览器里的 AI 用当前登录用户的会话（身份委托），不需要它 |
+| `AGENT_API_TOKEN` | 空 | 可选：Agent 自身的入站门禁（开启后前端 `/api/chat` 也要带 `X-API-Token`） |
 | `VITE_API_BASE` / `VITE_AGENT_BASE` | `http://127.0.0.1:8000` / `http://127.0.0.1:8100` | 浏览器侧地址（build args，改后需重新 build） |
 | `NPM_CONFIG_REGISTRY` | `https://registry.npmmirror.com` | bridge 容器 npx 拉包镜像 |
 

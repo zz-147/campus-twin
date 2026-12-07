@@ -23,6 +23,7 @@
 - ``get_network_settings``   真实运维：NC 当前保存的网络级设置（NTP/Syslog/NetFlow/DNS/AAA）
 - ``get_changes``       真实运维：变更历史（状态 / 回读验证 / 回滚结果）
 - ``get_incidents``     真实运维：故障单（状态 / 责任人 / SLA / MTTA、MTTR）
+- ``get_ops_report``    真实运维：运维报表（可用率 / 观测覆盖 / 故障单 / 变更 / 告警，24h / 7d / 30d）
 - ``search_knowledge``  W12：内置知识库检索（BM25-lite，带 [K1] 引用）
 - ``mcp_list_tools`` / ``mcp_list_dir`` / ``mcp_read_file`` / ``mcp_search_files`` /
   ``mcp_memory_search`` / ``mcp_memory_add`` W13：外部 MCP filesystem/memory 工具（经本机 Bridge）
@@ -473,6 +474,30 @@ def build_tool_specs() -> List[Dict[str, Any]]:
         {
             "type": "function",
             "function": {
+                "name": "get_ops_report",
+                "description": (
+                    "真实运维：运维报表（GET /api/reports/ops）：设备 / 主机 / 链路的可用率"
+                    "（分母是平台实际采到数据的时间，不是日历时间）、观测覆盖率、统计窗口内的故障单"
+                    "与复盘（MTTA / MTTR / SLA 达成率）、变更、告警与抖动、维护窗口、被拒请求。"
+                    "用于回答“最近一周可用率多少 / 哪台设备最差 / 这个月变更有几次失败”。"
+                    "返回里的 notes 是口径说明和这份报表的局限（观测不足 / 覆盖率偏低 / 告警已过保留期），"
+                    "回答时必须一并说明，不能只报一个百分数。"
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "window": {
+                            "type": "string",
+                            "description": "统计窗口：24h（近 24 小时）/ 7d（近 7 天）/ 30d（近 30 天），默认 7d。",
+                        }
+                    },
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "search_knowledge",
                 "description": (
                     "W12：检索本项目内置知识库（设备配置模板/IP-VLAN 拓扑规划/故障 runbook/"
@@ -672,6 +697,7 @@ class OpsToolkit:
             "get_network_settings": self._get_network_settings,
             "get_changes": self._get_changes,
             "get_incidents": self._get_incidents,
+            "get_ops_report": self._get_ops_report,
             "search_knowledge": self._search_knowledge,
             "mcp_list_tools": self._mcp_list_tools,
             "mcp_list_dir": self._mcp_list_dir,
@@ -1653,6 +1679,34 @@ class OpsToolkit:
                 metrics.get("mttr_minutes"), metrics.get("sla_compliance"),
             )
         return data, summary
+
+    def _get_ops_report(self, args: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+        """运维报表：可用率、观测覆盖、故障单、变更、告警、维护窗口、被拒请求。"""
+        window = (_optional_str(args, "window") or "7d").lower()
+        if window not in ("24h", "7d", "30d"):
+            raise ToolArgumentError("window 只支持 24h / 7d / 30d")
+        payload = self._backend.get("/api/reports/ops", params={"window": window})
+        report = payload if isinstance(payload, dict) else {}
+        data: Dict[str, Any] = {"data_source": self.mode}
+        for key in (
+            "window", "window_label", "window_hours", "period", "incidents", "changes", "alerts",
+            "maintenance", "access", "summary", "notes", "tone",
+        ):
+            if key in report:
+                data[key] = report[key]
+        # 逐小时 / 逐天的柱子数据和整张对象清单对回答帮助不大，还占上下文：只留汇总和最差的对象
+        observation = dict(report.get("observation") or {})
+        observation.pop("series", None)
+        data["observation"] = observation
+        for key in ("devices", "hosts", "links"):
+            block = dict(report.get(key) or {})
+            block.pop("rows", None)
+            data[key] = block
+        lines = [str(line) for line in report.get("summary") or []]
+        summary = "；".join(lines[1:3]) if len(lines) >= 3 else "近 {} 报表".format(
+            report.get("window_label") or window
+        )
+        return data, summary[:160]
 
     # ------------------------------------------------------------------ #
     # W12：内置知识库检索（轻量 RAG，只读）

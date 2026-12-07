@@ -38,6 +38,7 @@ from app.models import (
     Host,
     NetworkHealth,
     Topology,
+    collapse_same_nic,
     extract_list,
 )
 
@@ -136,6 +137,8 @@ class NetconDriver:
         self.hosts_observed_at: Optional[float] = None
         self.host_fetch_count: int = 0
         self.hosts_last_count: int = 0
+        # 按 MAC 合并掉的主机记录（只在集合变化时打一条日志，免得每轮刷屏）
+        self._merged_host_records: List[str] = []
 
     # ------------------------------------------------------------------ #
     # 认证
@@ -465,8 +468,10 @@ class NetconDriver:
                 hosts.append(Host.from_netcon(raw, seen_at=now))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("跳过无法归一化的主机记录：%s", exc)
-        # NC 的 /host 会把同一主机返回两条（campus-v2 上实测 PC-TS1 重复）。快照表以
-        # host_id 为主键，重复会让整轮入库连同告警一起回滚，所以按 id 去重，保留首次出现的。
+        # NC 的 /host 可能把同一主机返回多条：完全相同的记录（id 相同）直接按 id 去重——
+        # 快照表以 host_id 为主键，重复会让整轮入库连同告警一起回滚；
+        # 同一块网卡换了 IP 留下的旧地址记录（id 不同、MAC 相同、ping 永远失败）按 MAC 合并，
+        # 否则旧记录会一直报"主机离线"（见 models.collapse_same_nic）。
         seen_host_ids: Set[str] = set()
         unique_hosts: List[Host] = []
         for host in hosts:
@@ -474,7 +479,18 @@ class NetconDriver:
                 continue
             seen_host_ids.add(host.id)
             unique_hosts.append(host)
-        hosts = unique_hosts
+        hosts = collapse_same_nic(unique_hosts)
+        if len(hosts) != len(unique_hosts):
+            dropped = sorted(
+                "{}({})".format(host.hostname or host.ip or "?", host.ip or "?")
+                for host in unique_hosts if host not in hosts
+            )
+            if dropped != self._merged_host_records:
+                self._merged_host_records = dropped
+                logger.info(
+                    "NC 主机表里同一块网卡有多条记录，已按 MAC 合并（丢弃 ping 失败的旧地址记录）：%s",
+                    "、".join(dropped),
+                )
         hosts_updated = "hosts" not in errors and fetched.get("hosts") is not None
         if hosts_updated:
             self.hosts_observed_at = now
@@ -501,6 +517,7 @@ class NetconDriver:
             devices=devices,
             topology=topology,
             hosts=hosts,
+            raw_hosts=unique_hosts,
             issues=issues,
             metrics=[],  # NC 不提供计数器，指标由 simulator 生成并标 source=simulator
             network_health=health,

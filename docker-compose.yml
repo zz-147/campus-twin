@@ -39,6 +39,14 @@ services:
       DB_PATH: /app/data/campus_twin.db
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       POLL_INTERVAL: ${POLL_INTERVAL:-5}
+      # 登录与角色（默认开启）：首次建库自动建管理员，登录后请在页面改密
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-true}
+      ADMIN_INITIAL_USERNAME: ${ADMIN_INITIAL_USERNAME:-admin}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-admin123}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
+      # Agent / MCP / CLI 等服务调用令牌：留空 = 不启用服务令牌（Agent 写操作会被登录门禁拒绝，
+      # 需要 AI 执行写动作时在 .env 里配置同一个 API_TOKEN，后端与 Agent 共用）
+      API_TOKEN: ${API_TOKEN:-}
     volumes:
       - backend_data:/app/data
     # Linux Docker 下让 host.docker.internal 可解析（Docker Desktop 自动支持）
@@ -79,6 +87,9 @@ services:
       AGENT_LOG_LEVEL: ${AGENT_LOG_LEVEL:-INFO}
       MCP_BRIDGE_BASE: http://mcp_bridge:8200
       MCP_BRIDGE_TIMEOUT_S: "5"
+      # 与 backend 共用同一个服务令牌，但只用于 Agent → 后端（BACKEND_API_TOKEN）；
+      # 不用 API_TOKEN，避免打开 Agent 自己的入站门禁后前端 /api/chat 也被要求带令牌。
+      BACKEND_API_TOKEN: ${API_TOKEN:-}
     volumes:
       - agent_data:/app/data
     depends_on:

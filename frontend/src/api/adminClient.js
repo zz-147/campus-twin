@@ -47,15 +47,19 @@ async function requestJson(url, { method = 'GET', body = null, timeoutMs = 8000,
       if (payload && typeof payload.detail === 'string') detail = payload.detail;
       else if (payload && typeof payload.message === 'string') detail = payload.message;
       const kind =
-        response.status === 404
-          ? 'unsupported'
-          : response.status === 409
-            ? 'conflict'
-            : response.status === 422
-              ? 'invalid'
-              : response.status >= 500
-                ? 'server'
-                : 'http';
+        response.status === 401
+          ? 'unauthorized'
+          : response.status === 403
+            ? 'forbidden'
+            : response.status === 404
+              ? 'unsupported'
+              : response.status === 409
+                ? 'conflict'
+                : response.status === 422
+                  ? 'invalid'
+                  : response.status >= 500
+                    ? 'server'
+                    : 'http';
       throw new AdminError(
         `后端接口返回 ${response.status}${detail ? `：${detail}` : ''}`,
         { kind, status: response.status, detail },
@@ -107,8 +111,17 @@ export class AdminClient {
     });
   }
 
-  fetchAudit(limit = 20) {
-    return this._request(`/api/audit?limit=${encodeURIComponent(limit)}`);
+  /**
+   * 审计日志（时间倒序）。params 可选：limit / offset / family / operator / result /
+   * since / until / q / action；空值不会拼进查询串。返回 {total, items, facets, families, labels}。
+   */
+  fetchAudit(params = {}) {
+    const query = new URLSearchParams();
+    Object.entries(params || {}).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') query.set(key, value);
+    });
+    const search = query.toString();
+    return this._request(`/api/audit${search ? `?${search}` : ''}`);
   }
 
   // ---- 场景配置管理 ----
@@ -192,6 +205,49 @@ export class AdminClient {
       body: payload || {},
       timeoutMs,
     });
+  }
+
+  // ---- 安全事件：资产基线 + 非法接入/位置变化/IP 冲突 + 演练 ----
+  securityOverview() {
+    return this._request('/api/security/overview');
+  }
+
+  securityAssets({ status = 'all', limit = 200 } = {}) {
+    return this._request(
+      `/api/security/assets?status=${encodeURIComponent(status)}&limit=${encodeURIComponent(limit)}`,
+    );
+  }
+
+  confirmSecurityAsset(mac) {
+    return this._request(`/api/security/assets/${encodeURIComponent(mac)}/confirm`, {
+      method: 'POST',
+      body: {},
+    });
+  }
+
+  ignoreSecurityAsset(mac) {
+    return this._request(`/api/security/assets/${encodeURIComponent(mac)}/ignore`, {
+      method: 'POST',
+      body: {},
+    });
+  }
+
+  injectSecurityArpSpoof(payload) {
+    return this._request('/api/debug/security/arp-spoof', {
+      method: 'POST',
+      body: payload || {},
+    });
+  }
+
+  injectSecurityDdos(payload) {
+    return this._request('/api/debug/security/ddos', {
+      method: 'POST',
+      body: payload || {},
+    });
+  }
+
+  resetSecuritySimulation() {
+    return this._request('/api/debug/security/reset', { method: 'POST', body: {} });
   }
 
   fetchInspectionHistory() {
@@ -294,8 +350,37 @@ export class AdminClient {
     return this._request('/api/incidents', { method: 'POST', body: payload });
   }
 
+  // ---- 故障复盘（只有已解决 / 已关闭的单能复盘）----
+  /** 复盘文档：{incident, facts（事实，后端现算）, review（判断）, categories} */
+  fetchPostmortem(incidentId) {
+    return this._request(`/api/incidents/${encodeURIComponent(incidentId)}/postmortem`);
+  }
+
+  /** 保存复盘的“判断”部分，返回完整文档 */
+  savePostmortem(incidentId, review) {
+    return this._request(`/api/incidents/${encodeURIComponent(incidentId)}/postmortem`, {
+      method: 'POST',
+      body: review,
+    });
+  }
+
+  /** 生成复盘草稿（不保存）：{category, root_cause, what_went_well, what_went_wrong, action_items, engine, generated_at} */
+  draftPostmortem(incidentId) {
+    return this._request(`/api/incidents/${encodeURIComponent(incidentId)}/postmortem/draft`, {
+      method: 'POST',
+      body: {},
+      timeoutMs: 30000, // 会调用大模型，比普通请求慢
+    });
+  }
+
   closeResolvedIncidents() {
     return this._request('/api/incidents/close-resolved', { method: 'POST', body: {} });
+  }
+
+  // ---- 运维报表（可用率 / 故障单 / 变更 / 告警 / 维护窗口 / 被拒请求；后端纯计算）----
+  /** range 取 24h / 7d / 30d。返回 {window, period, observation, devices, hosts, links, incidents, changes, alerts, maintenance, access, summary, notes, tone} */
+  fetchOpsReport(range = '7d') {
+    return this._request(`/api/reports/ops?window=${encodeURIComponent(range)}`);
   }
 
   // ---- 真实运维：维护窗口（期间告警不通知、不自动建单） ----
@@ -315,6 +400,53 @@ export class AdminClient {
   deleteMaintenanceWindow(windowId) {
     return this._request(`/api/maintenance-windows/${encodeURIComponent(windowId)}`, {
       method: 'DELETE',
+    });
+  }
+
+  // ---- 登录与账号（app/api_auth.py）----
+  /** 用户名 / 口令换会话令牌；失败抛 AdminError（401 账号密码错、429 失败次数过多、403 停用） */
+  login(username, password) {
+    return this._request('/api/auth/login', {
+      method: 'POST',
+      body: { username, password },
+    });
+  }
+
+  /** 当前登录身份；未登录返回 {authenticated:false}（不抛错） */
+  me() {
+    return this._request('/api/auth/me');
+  }
+
+  /** 自己改自己的密码；成功后旧会话立即失效 */
+  changePassword(oldPassword, newPassword) {
+    return this._request('/api/auth/change-password', {
+      method: 'POST',
+      body: { old_password: oldPassword, new_password: newPassword },
+    });
+  }
+
+  /** 账号清单（管理员；含角色 / 停用状态，不含口令哈希） */
+  fetchUsers() {
+    return this._request('/api/users');
+  }
+
+  createUser(payload) {
+    return this._request('/api/users', { method: 'POST', body: payload });
+  }
+
+  /** 更新账号：role / display_name / disabled 任选 */
+  updateUser(username, patch) {
+    return this._request(`/api/users/${encodeURIComponent(username)}`, {
+      method: 'PUT',
+      body: patch || {},
+    });
+  }
+
+  /** 管理员重置某账号口令；该账号旧会话立即失效 */
+  resetUserPassword(username, newPassword) {
+    return this._request(`/api/users/${encodeURIComponent(username)}/password`, {
+      method: 'POST',
+      body: { new_password: newPassword },
     });
   }
 }

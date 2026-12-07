@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -457,6 +457,40 @@ class Host(BaseModel):
         )
 
 
+def collapse_same_nic(hosts: Sequence[Host]) -> List[Host]:
+    """同一块网卡（同 MAC）的多条 NC 主机记录合并成一条，保持原有顺序。
+
+    主机换了 IP（换网段 / 重新 DHCP）之后，NC 的 ``/host`` 里旧地址那条记录不会消失，
+    而且 ping 永远失败（2026-12-06 在 campus-v2 上实测：PC-TS1 有 192.168.60.21 和
+    192.168.40.21 两条，MAC 相同）。不合并的话旧记录会一直报"主机离线"。
+    保留哪条：ping 成功的优先；都不成功时优先 NC 自己的设备记录（id 不是 ``auto-`` 开头）。
+    没有 MAC 的记录不参与合并。
+    """
+    kept: List[Host] = []
+    slot_by_mac: Dict[str, int] = {}
+    for host in hosts:
+        mac = str(host.mac or "").strip().upper()
+        if not mac:
+            kept.append(host)
+            continue
+        slot = slot_by_mac.get(mac)
+        if slot is None:
+            slot_by_mac[mac] = len(kept)
+            kept.append(host)
+        elif _same_nic_rank(host) > _same_nic_rank(kept[slot]):
+            kept[slot] = host
+    return kept
+
+
+def _same_nic_rank(host: Host) -> Tuple[int, int, str]:
+    return (
+        0 if is_ping_failure(host.ping_status) else 1,
+        0 if str(host.id or "").startswith("auto-") else 1,
+        # 两条记录都 ping 成功时（NC 换 IP 后旧地址仍可能有响应），取 lastUpdated 更新的一条
+        str(host.last_updated or ""),
+    )
+
+
 # --------------------------------------------------------------------------- #
 # 健康问题（NC assurance）
 # --------------------------------------------------------------------------- #
@@ -769,6 +803,9 @@ class Alert(BaseModel):
     # open / silenced：silenced 仅用于活跃告警静默（不删除、不改变 state）
     status: str = "open"
     silenced_at: Optional[float] = None
+    # v10 依赖抑制：非空 = 被上游设备级故障（device_unreachable/device_offline）抑制，
+    # 值为父告警的 dedup_key；告警仍保留可追溯，但活跃统计里单独计数。
+    suppressed_by: Optional[str] = None
     source: SourceType = "netcon"
     acknowledged: bool = False
 
