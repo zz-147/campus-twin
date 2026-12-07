@@ -21,3 +21,6 @@ scripts/smoke-ai-offline-report.txt
 scripts/smoke-w9-report.txt
 scripts/smoke-preview-console.txt
 scripts/preview-index.html
+
+# page-check.mjs 的截图与临时浏览器目录
+scripts/.page-check/
