@@ -56,6 +56,7 @@ export class Hud {
     this._lastSnapshot = null;
     this._activeTab = 'detail';
     this._toastTimer = null;
+    this._rosterItems = [];
 
     const byId = (id) => root.getElementById(id);
     this.el = {
@@ -93,6 +94,14 @@ export class Hud {
 
       detailBody: byId('detail-body'),
       detailClose: byId('btn-close-detail'),
+
+      alertsCollapse: byId('btn-alerts-collapse'),
+      alertsHide: byId('btn-alerts-hide'),
+      alertsRestore: byId('btn-alerts-restore'),
+      dockHide: byId('btn-dock-hide'),
+      dockRestore: byId('btn-dock-restore'),
+      sysButton: byId('btn-sys'),
+      sysPopover: byId('sys-popover'),
 
       tabs: Array.from(root.querySelectorAll('.dock-tab')),
       panes: Array.from(root.querySelectorAll('.dock-pane')),
@@ -144,6 +153,42 @@ export class Hud {
     el.detailClose?.addEventListener('click', () => handlers.onDeselect?.());
     el.clearCleared?.addEventListener('click', () => handlers.onClearCleared?.());
     el.inspection?.addEventListener('click', () => handlers.onInspection?.());
+
+    // 告警面板折叠：折叠后只剩标题 + 计数，把 3D 场景让出来。状态持久化。
+    el.alertsCollapse?.addEventListener('click', () => {
+      const collapsed = !el.alertsPanel?.classList.contains('collapsed');
+      this.setAlertsCollapsed(collapsed);
+    });
+
+    // 两个浮窗的隐藏 / 恢复：隐藏后 3D 场景拿到全部宽度，从边缘标签恢复
+    el.alertsHide?.addEventListener('click', () => this.setAlertsHidden(true));
+    el.alertsRestore?.addEventListener('click', () => this.setAlertsHidden(false));
+    el.dockHide?.addEventListener('click', () => this.setDockHidden(true));
+    el.dockRestore?.addEventListener('click', () => this.setDockHidden(false));
+
+    // 「系统状态」浮层：点击按钮开合，点外部或按 Esc 关闭
+    el.sysButton?.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.setSysPopoverOpen(el.sysPopover?.hidden !== false);
+    });
+    document.addEventListener('click', (event) => {
+      if (el.sysPopover?.hidden !== false) return;
+      if (event.target.closest?.('.sys-popover-wrap')) return;
+      this.setSysPopoverOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && el.sysPopover?.hidden === false) {
+        this.setSysPopoverOpen(false);
+        el.sysButton?.focus();
+      }
+    });
+
+    // 设备速览：点击某一行等同于在 3D 场景里点中该设备
+    el.detailBody?.addEventListener('click', (event) => {
+      const row = event.target.closest?.('[data-roster-key]');
+      if (!row) return;
+      handlers.onRosterPick?.(row.dataset.rosterKey);
+    });
     // W10：全部 / 按根因分组 视图切换
     for (const button of el.alertViewButtons) {
       button.addEventListener('click', () => {
@@ -194,8 +239,13 @@ export class Hud {
       storageKey: 'campus-pos-alerts',
     });
     makeResizable(el.alertsPanel, { storageKey: 'alertsPanelSize' });
-    makeResizable(el.rightDock, { storageKey: 'rightDockSize' });
-    makeDraggable(el.rightDock, document.getElementById('dock-grip'), {
+    this._dockResize = makeResizable(el.rightDock, {
+      storageKey: 'rightDockSize',
+      disabled: () =>
+        Boolean(el.rightDock?.classList.contains('ai-expanded')) ||
+        document.body.dataset.view === 'ai',
+    });
+    this._dockDrag = makeDraggable(el.rightDock, document.getElementById('dock-grip'), {
       storageKey: 'campus-pos-dock',
       disabled: () =>
         Boolean(el.rightDock?.classList.contains('ai-expanded')) ||
@@ -449,7 +499,7 @@ export class Hud {
     const button = this.el.clearCleared;
     if (!button) return;
     const value = Math.max(0, Number(count) || 0);
-    button.textContent = `清空已恢复（${value}）`;
+    button.textContent = `清空（${value}）`;
     button.disabled = value <= 0;
     button.title =
       value > 0 ? `将软删除 ${value} 条已恢复告警（可审计）` : '当前没有可清空的已恢复告警';
@@ -920,15 +970,144 @@ export class Hud {
   }
 
   // ------------------------------------------------------------------ //
-  // 设备详情
+  // 设备详情 / 设备速览
   // ------------------------------------------------------------------ //
+
+  /** 告警面板折叠状态（持久化到 localStorage） */
+  setAlertsCollapsed(collapsed) {
+    const { el } = this;
+    if (!el.alertsPanel) return;
+    el.alertsPanel.classList.toggle('collapsed', Boolean(collapsed));
+    el.alertsCollapse?.setAttribute('aria-expanded', String(!collapsed));
+    try {
+      localStorage.setItem('alertsPanelCollapsed', collapsed ? '1' : '0');
+    } catch {
+      /* 忽略：隐私模式下 localStorage 可能不可用 */
+    }
+  }
+
+  /** 告警面板隐藏状态（持久化到 localStorage）；隐藏后由左侧边缘标签恢复 */
+  setAlertsHidden(hidden) {
+    const { el } = this;
+    if (!el.alertsPanel) return;
+    const on = Boolean(hidden);
+    el.alertsPanel.classList.toggle('is-hidden', on);
+    el.alertsRestore?.classList.toggle('hidden', !on);
+    try {
+      localStorage.setItem('alertsPanelHidden', on ? '1' : '0');
+    } catch {
+      /* 忽略：隐私模式下 localStorage 可能不可用 */
+    }
+  }
+
+  /** 右侧信息坞隐藏状态（持久化到 localStorage）；隐藏后由右侧边缘标签恢复 */
+  setDockHidden(hidden) {
+    const { el } = this;
+    if (!el.rightDock) return;
+    const on = Boolean(hidden);
+    el.rightDock.classList.toggle('is-hidden', on);
+    el.dockRestore?.classList.toggle('hidden', !on);
+    try {
+      localStorage.setItem('rightDockHidden', on ? '1' : '0');
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  /** 「系统状态」浮层开合 */
+  setSysPopoverOpen(open) {
+    const { el } = this;
+    if (!el.sysPopover) return;
+    el.sysPopover.hidden = !open;
+    el.sysButton?.setAttribute('aria-expanded', String(Boolean(open)));
+  }
+
+  /**
+   * 右侧信息坞切到/退出整页模式（AI 运维视图）。
+   *
+   * 整页模式下必须清掉拖动与调大小留下的内联几何，否则内联 left/top/width/height
+   * 会压过 `body[data-view="ai"] .right-dock` 的整页 CSS，面板就缩在一边、
+   * 另一侧留出大片空白。退出整页时按存档恢复。
+   */
+  setDockPageMode(on) {
+    const { el } = this;
+    if (!el.rightDock) return;
+    if (on) {
+      for (const prop of ['left', 'top', 'right', 'bottom', 'width', 'height', 'maxHeight']) {
+        el.rightDock.style[prop] = '';
+      }
+      return;
+    }
+    this._dockDrag?.restore();
+    this._dockResize?.restore();
+  }
+
+  /** 记录当前场景条目，供未选中设备时渲染速览列表 */
+  setRosterItems(items = []) {
+    this._rosterItems = Array.isArray(items) ? items : [];
+    if (!this._selectedItem) this._renderRoster();
+  }
+
+  _renderRoster() {
+    const { el } = this;
+    if (!el.detailBody) return;
+    const items = this._rosterItems;
+    if (!items.length) {
+      el.detailBody.innerHTML = '<p class="empty">正在等待设备数据…</p>';
+      return;
+    }
+
+    // 只列设备与主机，按异常优先排序
+    const toneOf = (item) => {
+      if (item.alert || item.statusKind === 'unreachable') return 'bad';
+      if (item.statusKind === 'unsupported') return 'warn';
+      if (item.statusKind === 'managed') return 'ok';
+      return '';
+    };
+    const rank = { bad: 0, warn: 1, '': 2, ok: 3 };
+    const rows = items
+      .filter((item) => item.kind === 'device' || item.kind === 'host')
+      .map((item) => ({ item, tone: toneOf(item) }))
+      .sort((a, b) => (rank[a.tone] ?? 2) - (rank[b.tone] ?? 2));
+
+    const abnormal = rows.filter((row) => row.tone === 'bad' || row.tone === 'warn').length;
+
+    el.detailBody.innerHTML = `
+      <div class="dock-roster">
+        <div class="dock-roster-head">
+          <h3>设备速览</h3>
+          <span class="dock-roster-count">${rows.length} 台${abnormal ? ` · ${abnormal} 异常` : ''}</span>
+        </div>
+        <p class="dock-roster-hint">点一行查看详情，等同于在场景中点中该设备</p>
+        <ul class="dock-roster-list">
+          ${rows
+            .map(({ item, tone }) => {
+              const state = item.statusMeta?.label || '无数据';
+              const meta = [item.typeLabel, item.buildingName].filter(Boolean).join(' · ');
+              return `<li><button type="button" class="dock-roster-item" data-roster-key="${escapeHtml(
+                item.key,
+              )}">
+                <span class="alert-dot roster-dot${tone === 'bad' ? ' critical' : ''}"></span>
+                <span class="dock-roster-main">
+                  <span class="dock-roster-name">${escapeHtml(item.hostname || '—')}</span>
+                  <span class="dock-roster-meta">${escapeHtml(meta || '—')}</span>
+                </span>
+                <span class="dock-roster-state ${tone}">${escapeHtml(state)}</span>
+              </button></li>`;
+            })
+            .join('')}
+        </ul>
+      </div>`;
+  }
+
   setSelectedItem(item, { focusTab = false } = {}) {
     const { el } = this;
     if (!el.detailBody) return;
     el.detailClose?.classList.toggle('hidden', !item);
+    this._selectedItem = item || null;
 
     if (!item) {
-      el.detailBody.innerHTML = '<p class="empty">点击场景中的设备标记查看详情</p>';
+      this._renderRoster();
       return;
     }
 

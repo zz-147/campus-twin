@@ -96,6 +96,10 @@ function boot() {
     },
     onResetView: () => scene?.resetView(),
     onDeselect: () => scene?.clearSelection(),
+    onRosterPick: (key) => {
+      const item = state.itemsByKey.get(key);
+      if (item) scene?.selectItem(item.key);
+    },
     onAlertDevice: (deviceName) => focusDeviceByName(deviceName),
     // W9：告警数据管理（删除/静默）+ 清空已恢复
     onAlertAction: (payload) => handleAlertAction(payload),
@@ -108,6 +112,43 @@ function boot() {
     // W16：通知设置对话框（飞书 Webhook 配置）
     onNotifyConfig: () => openNotifySettings(),
   });
+
+  // 自动旋转默认关闭：7×24 挂着的大屏不该持续占用 GPU；用户的选择持久化
+  try {
+    const rotateToggle = document.getElementById('toggle-rotate');
+    if (rotateToggle) {
+      rotateToggle.checked = localStorage.getItem('autoRotate') === '1';
+      rotateToggle.addEventListener('change', () => {
+        try {
+          localStorage.setItem('autoRotate', rotateToggle.checked ? '1' : '0');
+        } catch {
+          /* 忽略：隐私模式下 localStorage 可能不可用 */
+        }
+      });
+      // 系统开启「减少动态效果」时强制关闭并锁死
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        rotateToggle.checked = false;
+        rotateToggle.disabled = true;
+      }
+    }
+  } catch {
+    /* 忽略 */
+  }
+
+  // 告警面板折叠状态恢复
+  try {
+    hud.setAlertsCollapsed(localStorage.getItem('alertsPanelCollapsed') === '1');
+  } catch {
+    /* 忽略 */
+  }
+
+  // 两个浮窗的隐藏状态恢复
+  try {
+    hud.setAlertsHidden(localStorage.getItem('alertsPanelHidden') === '1');
+    hud.setDockHidden(localStorage.getItem('rightDockHidden') === '1');
+  } catch {
+    /* 忽略 */
+  }
 
   admin = new AdminClient();
   // 左侧导航 + 整页视图（拓扑/设备/告警中心/巡检；AI 复用右侧信息坞展开）
@@ -394,6 +435,7 @@ function applySnapshot(snapshot) {
   state.items = buildSceneItems(snapshot, state.liveAlerts);
   state.itemsByKey = new Map(state.items.map((item) => [item.key, item]));
   scene.applyItems(state.items, snapshot.topology?.links || []);
+  hud.setRosterItems(state.items);
   hud.updateStats(snapshot, { demo: state.demo });
   hud.setSceneMeta(snapshot.sceneMeta || {});
   hud.setNotifyStatus(snapshot.notifyStatus);
@@ -419,6 +461,7 @@ function refreshSceneFromSnapshot() {
   state.items = buildSceneItems(state.snapshot, state.liveAlerts);
   state.itemsByKey = new Map(state.items.map((item) => [item.key, item]));
   scene.applyItems(state.items, state.snapshot.topology?.links || []);
+  hud.setRosterItems(state.items);
   if (state.selectedKey) {
     hud.setSelectedItem(state.itemsByKey.get(state.selectedKey) || null);
   }
@@ -687,8 +730,13 @@ function setView(name) {
   if (view === 'ai') {
     hud?.switchTab('ai');
     aiPanel?.setExpanded(true);
+    // 清掉拖动/调大小留下的内联几何，让整页 CSS 生效（否则面板会缩在一侧）
+    hud?.setDockPageMode(true);
+    // 整页下历史会话是常驻左栏，进入时加载一次
+    aiPanel?.ensureHistoryLoaded();
   } else if (previous === 'ai' && view !== 'ai') {
     aiPanel?.setExpanded(false);
+    hud?.setDockPageMode(false);
   }
   if (view === 'alerts') pageViews?.refreshAlerts(state.snapshot);
   if (view === 'topology') pageViews?.refreshTopology(state.snapshot);

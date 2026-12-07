@@ -73,10 +73,10 @@
             <span class="brand-mark" aria-hidden="true"></span>
             <div class="brand-text">
               <h1>校园网络数字孪生</h1>
-              <p>CAMPUS TWIN · 3D OPERATIONS DASHBOARD</p>
             </div>
           </div>
 
+          <!-- 主指标：网络现在怎么样。次要指标在右侧「系统状态」浮层 -->
           <div class="stats">
             <div class="stat">
               <span class="stat-label">网络健康度</span>
@@ -89,10 +89,6 @@
               <span class="stat-sub" id="stat-devices-sub">—</span>
             </div>
             <div class="stat">
-              <span class="stat-label">主机 / 终端</span>
-              <span class="stat-value" id="stat-hosts">—</span>
-            </div>
-            <div class="stat">
               <span class="stat-label">活跃告警</span>
               <span class="stat-value" id="stat-alerts">—</span>
               <span class="stat-sub" id="stat-alerts-sub">—</span>
@@ -100,27 +96,6 @@
             <div class="stat">
               <span class="stat-label">采集状态</span>
               <span class="stat-value small" id="stat-collect">—</span>
-            </div>
-            <div class="stat stat-secondary">
-              <span class="stat-label">数据新鲜度</span>
-              <span class="stat-value small" id="stat-freshness">—</span>
-              <span class="stat-sub" id="stat-freshness-sub">—</span>
-            </div>
-            <div class="stat stat-secondary">
-              <span class="stat-label">后端连接</span>
-              <span class="stat-value small" id="stat-conn">未连接</span>
-              <span class="stat-sub" id="stat-api">—</span>
-            </div>
-            <div class="stat stat-secondary">
-              <span class="stat-label">数据来源</span>
-              <span class="stat-value small" id="stat-source">—</span>
-            </div>
-            <div class="stat stat-notify" id="stat-notify">
-              <span class="stat-label">告警通知</span>
-              <span class="stat-value small" id="stat-notify-value">—</span>
-              <span class="stat-sub" id="stat-notify-sub">未配置</span>
-              <button type="button" class="stat-action hidden" id="btn-notify-test" title="发送测试通知">测试</button>
-              <button type="button" class="stat-gear" id="btn-notify-config" title="通知设置（飞书 / 钉钉 / 企业微信 Webhook）" aria-label="通知设置"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
             </div>
           </div>
 
@@ -133,7 +108,7 @@
               </span>
             </div>
             <label class="switch" title="场景自动旋转">
-              <input type="checkbox" id="toggle-rotate" checked />
+              <input type="checkbox" id="toggle-rotate" />
               <span>自动旋转</span>
             </label>
             <label class="switch" title="后端离线时使用内置演示数据（默认关闭）">
@@ -142,6 +117,47 @@
             </label>
             <button type="button" class="btn" id="btn-refresh">刷新</button>
             <button type="button" class="btn ghost" id="btn-reset">复位视角</button>
+
+            <!-- 次要指标：平台自己运行得怎么样 -->
+            <div class="sys-popover-wrap">
+              <button type="button" class="btn ghost" id="btn-sys" aria-haspopup="dialog" aria-expanded="false" aria-controls="sys-popover">系统状态</button>
+              <div class="sys-popover" id="sys-popover" role="dialog" aria-label="系统状态" hidden>
+                <p class="sys-popover-head">平台运行状态</p>
+                <div class="sys-row">
+                  <span class="sys-row-label">主机 / 终端</span>
+                  <span class="sys-row-value" id="stat-hosts">—</span>
+                </div>
+                <div class="sys-row">
+                  <span class="sys-row-label">数据新鲜度</span>
+                  <span class="sys-row-value">
+                    <span id="stat-freshness">—</span>
+                    <span class="sys-row-sub" id="stat-freshness-sub">—</span>
+                  </span>
+                </div>
+                <div class="sys-row">
+                  <span class="sys-row-label">后端连接</span>
+                  <span class="sys-row-value">
+                    <span id="stat-conn">未连接</span>
+                    <span class="sys-row-sub" id="stat-api">—</span>
+                  </span>
+                </div>
+                <div class="sys-row">
+                  <span class="sys-row-label">数据来源</span>
+                  <span class="sys-row-value" id="stat-source">—</span>
+                </div>
+                <div class="stat-notify" id="stat-notify">
+                  <span class="sys-row-label">告警通知</span>
+                  <span class="sys-row-value">
+                    <span id="stat-notify-value">—</span>
+                    <span class="sys-row-sub" id="stat-notify-sub">未配置</span>
+                  </span>
+                </div>
+                <div class="sys-popover-foot">
+                  <button type="button" class="stat-action hidden" id="btn-notify-test" title="发送测试通知">测试</button>
+              <button type="button" class="stat-gear" id="btn-notify-config" title="通知设置（飞书 / 钉钉 / 企业微信 Webhook）" aria-label="通知设置"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
+                </div>
+              </div>
+            </div>
           </div>
         </header>
 
@@ -175,6 +191,8 @@
               <button type="button" class="alert-clear-btn" id="btn-inspection" title="立即巡检：生成报告并推送通知">巡检</button>
               <button type="button" class="alert-clear-btn" id="btn-clear-cleared" title="清空全部已恢复告警" disabled>清空已恢复（0）</button>
               <span class="badge" id="alert-count">0</span>
+              <button type="button" class="panel-collapse-btn" id="btn-alerts-collapse" aria-expanded="true" aria-controls="alerts-panel" title="折叠 / 展开告警面板"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg></button>
+              <button type="button" class="panel-hide-btn" id="btn-alerts-hide" title="隐藏告警面板（从左侧边缘标签恢复）" aria-label="隐藏告警面板"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
             </div>
           </div>
           <!-- W10：全部 / 按根因分组 视图切换 -->
@@ -193,7 +211,10 @@
 
         <!-- 右侧信息坞：设备详情 / AI 运维助手 / 路径追踪 / 可观测性 / 图例 五个页签 -->
         <aside class="panel right-dock" id="right-dock">
-          <div class="dock-grip" id="dock-grip" title="拖动移动面板 · 双击复位" aria-hidden="true">⋯</div>
+          <div class="dock-head">
+            <div class="dock-grip" id="dock-grip" title="拖动移动面板 · 双击复位" aria-hidden="true">⋯</div>
+            <button type="button" class="panel-hide-btn" id="btn-dock-hide" title="隐藏信息坞（从右侧边缘标签恢复）" aria-label="隐藏信息坞"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </div>
           <div class="dock-tabs" role="tablist" aria-label="右侧信息面板">
             <button type="button" class="dock-tab active" data-tab="detail" id="tab-detail" role="tab" aria-selected="true">设备详情</button>
             <button type="button" class="dock-tab" data-tab="ai" id="tab-ai" role="tab" aria-selected="false">
@@ -326,6 +347,16 @@
             </div>
           </section>
         </aside>
+
+        <!-- 面板隐藏后的恢复入口：贴在场景左右边缘，不占顶栏空间 -->
+        <button type="button" class="panel-restore panel-restore-left hidden" id="btn-alerts-restore" title="显示告警面板" aria-label="显示告警面板">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+          <span>告警</span>
+        </button>
+        <button type="button" class="panel-restore panel-restore-right hidden" id="btn-dock-restore" title="显示信息坞" aria-label="显示信息坞">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+          <span>信息坞</span>
+        </button>
 
         <!-- 左侧导航切换出的整页视图（AI 运维视图复用右侧信息坞展开为整页） -->
         <section class="page-view" id="view-topology" data-page="topology">

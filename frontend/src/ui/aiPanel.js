@@ -53,9 +53,6 @@ function formatDuration(seconds) {
   return `${Math.floor(seconds / 60)} 分 ${Math.round(seconds % 60)} 秒`;
 }
 
-/** W16：AI 对话框放大状态持久化 key（localStorage） */
-const EXPAND_STORAGE_KEY = 'campus-ai-expanded';
-
 export class AiPanel {
   constructor(
     root = document,
@@ -84,7 +81,6 @@ export class AiPanel {
       statusRetry: byId('ai-retry'),
       modelLine: byId('ai-model-line'),
       newChat: byId('ai-new'),
-      expandButton: byId('ai-expand'),
       rightDock: byId('right-dock'),
       historyButton: byId('ai-history'),
       historyPanel: byId('ai-history-panel'),
@@ -102,7 +98,7 @@ export class AiPanel {
     this._renderWelcome();
     this._renderQuickQuestions();
     this._bindEvents();
-    this._initExpandedState();
+    this.setExpanded(false);
     this._refreshStatus();
     // 周期性探测 agent 状态（启动/关闭都能及时反映到面板）
     this._statusTimer = setInterval(() => this._refreshStatus(), 20000);
@@ -154,9 +150,6 @@ export class AiPanel {
     this.el.newChat?.addEventListener('click', () => this.resetChat());
     this.el.statusRetry?.addEventListener('click', () => this._refreshStatus());
 
-    // W16：放大/还原 AI 对话框（按钮 / Esc / localStorage 记忆）
-    this.el.expandButton?.addEventListener('click', () => this.setExpanded(!this._expanded));
-
     // W9：历史会话入口
     this.el.historyButton?.addEventListener('click', () => this._toggleHistory());
     this.el.historyClose?.addEventListener('click', () => this._toggleHistory(false));
@@ -203,29 +196,14 @@ export class AiPanel {
   }
 
   // ------------------------------------------------------------------ //
-  // W16：AI 对话框放大/全屏（按钮切换 + Esc 还原 + localStorage 记忆）
+  // 整页化：AI 运维已是独立整页视图，右侧信息坞直接展开为整页，
+  // 不再有"放大对话框"这个中间态（放大按钮 #ai-expand 从未存在于 HTML）。
   // ------------------------------------------------------------------ //
-  _initExpandedState() {
-    // AI 已整页化：清掉历史残留的放大状态，普通视图不再出现放大态
-    try {
-      window.localStorage?.removeItem(EXPAND_STORAGE_KEY);
-    } catch {
-      /* 忽略 */
-    }
-    this.setExpanded(false, { persist: false });
-  }
-
-  /**
-   * @param {boolean} expanded
-   * @param {object} options
-   * @param {boolean} options.persist 是否写入 localStorage（恢复页面状态时传 false）
-   */
-  setExpanded(expanded, { persist = true } = {}) {
+  setExpanded(expanded) {
     const next = Boolean(expanded);
     this._expanded = next;
     this.el.rightDock?.classList.toggle('ai-expanded', next);
     if (next) {
-      // 刷新后保持放大态时，自动切到 AI 页签，确保用户看到放大的对话框
       this.root.getElementById('tab-ai')?.click();
       setTimeout(() => this.el.input?.focus?.(), 80);
     }
@@ -1048,6 +1026,17 @@ export class AiPanel {
   // ------------------------------------------------------------------ //
   // W9：历史会话管理
   // ------------------------------------------------------------------ //
+
+  /**
+   * 整页视图（AI 运维）下历史会话是常驻左栏，开合按钮被隐藏，
+   * 所以进入视图时要主动加载一次，不能依赖按钮点击。
+   */
+  async ensureHistoryLoaded() {
+    if (this._historyLoaded) return;
+    this._historyLoaded = true;
+    await this._loadConversations();
+  }
+
   async _toggleHistory(force) {
     const panel = this.el.historyPanel;
     if (!panel) return;
