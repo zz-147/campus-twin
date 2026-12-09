@@ -171,11 +171,11 @@ def make_architecture() -> Path:
 
     # Agent 层
     rounded(d, (56, 508, 1544, 760), radius=16, fill=PANEL)
-    text(d, (84, 530), "AI Agent · Python 3.9 + LangGraph（StateGraph）", f_box, GREEN)
+    text(d, (84, 530), "AI Agent · Python 3.14 + LangGraph（StateGraph）", f_box, GREEN)
     for i, line in enumerate([
-        "StateGraph：意图分类（规则优先 + LLM）→ 8 个 role 节点并行 fan-out → 汇总 → interrupt 人机确认",
-        "17 个原生工具 + 6 个 MCP 工具（总 23）：tool calling / bind_tools / StructuredTool",
-        "SSE 流式（LangChain model.stream → 队列 → SSE）；RAG（18 知识块 BM25-lite + [K1] 引用）",
+        "StateGraph：意图分类（规则优先 + LLM）→ 1 主 + 6 专职角色并行 fan-out → 汇总 → interrupt 人机确认",
+        "21 个原生工具 + 6 个 MCP 工具（总 27）：tool calling / bind_tools / StructuredTool",
+        "SSE 流式（LangChain model.stream → 队列 → SSE）；RAG（363 知识块 / 89 文档 + [K1] 引用）",
         "SqliteSaver checkpointer（thread_id=conversation_id）：多轮续聊、进程重启恢复暂停图",
     ]):
         text(d, (84, 574 + i * 38), "· " + line, f_line, TEXT)
@@ -192,7 +192,7 @@ def make_architecture() -> Path:
     text(d, (84, 818), "后端 · FastAPI + asyncio + SQLite WAL", f_box, CYAN)
     for i, line in enumerate([
         "5s 周期采集：Netcon 驱动（PT NC REST API）/ SNMP 驱动可插拔",
-        "检测引擎 7 规则 + 告警生命周期 + 根因分组/抑制 + Webhook 通知",
+        "9 类检测 + 5 类安全事件；生命周期 / 根因抑制 / Webhook",
         "SCENE 场景配置 / 审计 / 场景自动化（pending → 确认/撤销）",
     ]):
         text(d, (84, 858 + i * 34), "· " + line, f_line, TEXT)
@@ -201,8 +201,8 @@ def make_architecture() -> Path:
     rounded(d, (950, 798, 1544, 966), radius=16, fill=PANEL)
     text(d, (978, 818), "数据源 · 真实网络", f_box, GREEN)
     text(d, (978, 856), "Cisco Packet Tracer 9 + Network Controller", f_line, TEXT)
-    text(d, (978, 884), "5 台网络设备（Core-3650 / 3×2960 / 4331）", f_line, MUTED)
-    text(d, (978, 912), "6 台主机 · 拓扑 5 节点 4 链路 · 全 Managed", f_line, MUTED)
+    text(d, (978, 884), "14 台网络设备 · 15 台终端", f_line, MUTED)
+    text(d, (978, 912), "拓扑 / 链路 / 主机状态实时同步", f_line, MUTED)
 
     # 连接箭头
     arrow(d, (480, 212), (480, 248))          # 浏览器 -> 前端
@@ -255,8 +255,8 @@ def make_mcp_card() -> Path:
     text(d, (84, 720), "接入方：Claude Desktop / Cursor / VS Code / MCP Inspector", f_item, MUTED)
     text(d, (84, 754), "验收：verify_client.py → ALL PASS", f_item, GREEN)
     for i, line in enumerate([
-        "tools=10 / resources=4 / prompts=3；真实后端 5 台设备",
-        "读 campus://scene 3713 字符；设计文档 8409 字符",
+        "tools=10 / resources=4 / prompts=3；真实后端 14 台设备",
+        "读 campus://scene / 设计文档成功；字符数随场景变化",
         "后端不可用 → 中文错误、无异常栈、server 存活",
     ]):
         text(d, (84, 792 + i * 30), "· " + line, f_small, MUTED)
@@ -266,15 +266,15 @@ def make_mcp_card() -> Path:
     text(d, (848, 152), "B. MCP Client 桥接（Agent → 外部工具）", f_sec, AMBER)
     text(d, (848, 192), "filesystem（14 工具，只读 configs/ docs/）", f_item, TEXT)
     text(d, (848, 224), "memory（9 工具，本地记忆）", f_item, TEXT)
-    text(d, (848, 262), "合计 23 个外部工具，Agent 工具总数 23", f_item, GREEN)
-    text(d, (848, 306), "链路：Agent(py3.9) → HTTP :8200 → Bridge(py3.14)", f_small, MUTED)
+    text(d, (848, 262), "合计 23 个外部工具；Agent 工具总数 27（21 原生 + 6 MCP）", f_item, GREEN)
+    text(d, (848, 306), "链路：Agent(py3.14) → HTTP :8200 → Bridge(py3.14)", f_small, MUTED)
     text(d, (848, 334), "      → mcp ClientSession/stdio → filesystem / memory", f_small, MUTED)
     text(d, (848, 380), "真实验收", f_small, CYAN)
     for i, line in enumerate([
         "verify_bridge.py → ALL_BRIDGE_VERIFY_PASS",
         "total_tools=23；读 configs/core-3650.txt 成功",
         "memory 写入/检索成功；越权写被白名单拒绝",
-        "Agent 277 tests 全绿；38 场景评测 100% 无回归",
+        "Agent 481 tests 全绿；42 场景评测 100% 无回归",
     ]):
         text(d, (848, 412 + i * 32), "· " + line, f_item, MUTED)
     text(d, (848, 556), "Agent 实测（真实 DeepSeek）", f_small, CYAN)
@@ -285,7 +285,7 @@ def make_mcp_card() -> Path:
     text(d, (848, 724), "问：MCP 现在接入了哪些工具？", f_item, TEXT)
     text(d, (848, 756), "→ filesystem 14 + memory 9 = 23", f_mono, GREEN)
     text(d, (848, 812), "安全：只读白名单 / 路径穿越拒绝 / 仅 localhost / 全量审计", f_small, AMBER)
-    text(d, (848, 844), "版本约束：官方 SDK 需 Python≥3.10 → MCP 进程独立 3.14，主服务 3.9 零侵入", f_small, MUTED)
+    text(d, (848, 844), "隔离策略：MCP 独立 3.14 venv，主服务 3.14 不装 SDK，零侵入", f_small, MUTED)
 
     text(d, (56, 952), "生成方式：tools/render_report_images.py（数据来自真实 verify_client / verify_bridge / pytest / 评测）", f_small, MUTED)
     path = OUT / "13-MCP能力清单.png"
